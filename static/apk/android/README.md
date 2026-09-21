@@ -4,12 +4,9 @@ These are **build inputs** for the Kyro People Android app, not web assets. They
 generated from `static/img/kyro-logo.png` — the same master the PWA icons come from —
 so the app icon and the web/PWA icon stay visually identical.
 
-## Why this exists
-
-The shipped `static/apk/kyro-people.apk` does **not** use this logo. Its adaptive icon
-is the stock Android Studio default: a teal `#FF26A69A` plate (complete with the
-generated guide-line grid) behind a generic person glyph. That is what users see on
-their home screen today. The files here replace it with the real logo.
+The authoritative copies live in the Capacitor project at
+`C:\Users\HP\Documents\Kyropeople_Mobile_Desktop_Apps\mobile-app\android\app\src\main\res`.
+The set here is the reference copy kept with the web app.
 
 ## What is here
 
@@ -21,65 +18,63 @@ app/src/main/res/
   mipmap-<density>/ic_launcher_foreground.png   adaptive foreground, transparent
   mipmap-<density>/ic_launcher.png              legacy square icon (Android 7.1-)
   mipmap-<density>/ic_launcher_round.png        legacy round icon (Android 7.1-)
-  drawable/splash.png                           splash art
+  drawable/splash.png                           splash art (reference copy)
 ```
 
 Densities are `mdpi, hdpi, xhdpi, xxhdpi, xxxhdpi`. Launcher icons are
 48/72/96/144/192 px; adaptive foregrounds are 108/162/216/324/432 px (108dp square).
 
-## Two rules worth knowing
+## Three rules worth knowing
 
 **Android 8+ ignores the PNG launcher icons.** It builds the icon from
 `mipmap-anydpi-v26/ic_launcher.xml`, which composes a background and a foreground.
-Replacing only the PNGs will not change the icon on any modern phone.
+Replacing only the PNGs will not change the icon on any modern phone. The version
+shipped before 2026-09-21 used a stock Android Studio vector foreground, which is why
+the app icon never matched the website.
 
 **The adaptive foreground gets masked to a circle** of 66.67% diameter. Every opaque
 pixel must sit within 33.33% of the canvas from centre, measured *radially* — a
-bounding-box check is not enough. The previous foregrounds passed a box check at
-44% x 62% while their true radius was ~35%, so the key's bow and teeth were clipped.
-The current foregrounds peak at ~32.9%.
+bounding-box check is not enough. The old foregrounds passed a box check at 44% x 62%
+while their true radius was ~35%, clipping the key's bow and teeth on round launchers.
+The current ones peak at 32.9%, solved numerically per density.
 
-## What the shipped app actually is
+**The splash is a window background** (`AppTheme.NoActionBarLaunch` sets
+`android:background="@drawable/splash"`), so Android stretches it to fill the screen.
+The project previously shipped eleven identical copies of the 396x536 master logo
+across portrait and landscape buckets, distorted on every device. It now uses a
+layer-list (`drawable/splash.xml`) that paints white and centres `splash_logo` at its
+intrinsic size, which is correct at any aspect ratio and needs only one bitmap.
 
-Read out of `kyro-people.apk` itself:
+## The shipped app
 
 | | |
 |--- |--- |
-| appId | `in.kyropeople.app` |
-| type | Capacitor (not TWA) |
+| package | `com.lurnexa.hrms` (the `appId` in capacitor.config.json is only the JS bridge id) |
+| type | Capacitor |
 | webview target | `https://kyro-people.in/auth/login/` |
-| allowNavigation | `kyro-people.in`, `127.0.0.1` |
 | native plugins | `@capacitor/push-notifications`, `@capacitor/local-notifications` |
 
 Because the webview points at the live site, app *content* already updates with every
 deploy. Only the icon and splash are baked into the binary.
 
-## Rebuilding the APK
-
-Nothing in this Django repo builds the APK. To ship a new icon you need three things
-that are **not** in this repo:
-
-1. The `in.kyropeople.app` Capacitor project source.
-2. Its **original signing keystore**. Android refuses to update an app across
-   different signing keys — a new key forces every user to uninstall and reinstall.
-3. `google-services.json`, the FCM client config. Without it the push and local
-   notification plugins above stop working.
-
-Then:
+## Rebuilding
 
 ```
-# copy this res/ over the project's app/src/main/res/
-./gradlew assembleRelease          # sign with the ORIGINAL keystore
+cd C:\Users\HP\Documents\Kyropeople_Mobile_Desktop_Apps\mobile-app\android
+set JAVA_HOME=D:\lurnexa-android\jdk-extract\jdk-17.0.20.1+1
+set ANDROID_HOME=D:\lurnexa-android\sdk
+gradlew.bat assembleRelease
 ```
 
-Replace `static/apk/kyro-people.apk` with the new binary and commit it. Users must
-reinstall to pick up a new icon; Android does not auto-update a sideloaded APK.
+Output: `app\build\outputs\apk\release\app-release.apk`. Copy it over
+`static/apk/kyro-people.apk` and commit.
 
-A build toolchain already exists on this machine under `D:\lurnexa-android`
-(JDK 17, Android SDK build-tools 35/36 with `aapt2`, `apksigner`, `zipalign`), so only
-the three items above are missing. Note that `D:\lurnexa-android` itself is the
-separate **Lurnexa Textbooks** TWA (`in.lurnexa.textbooks`) — its project and keystore
-are not interchangeable with this app.
+Signing credentials come from `android/keystore.properties` (gitignored). The keystore
+and its password live in `Kyropeople_Mobile_Desktop_Apps\signing\` — **back that folder
+up off-machine**; losing it forces every user to reinstall.
+
+Builds are signed v1+v2+v3. v3 carries a signing-certificate lineage, so the release
+key can be rotated in future without forcing another reinstall.
 
 ## Regenerating the icons
 
