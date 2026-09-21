@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- White plate behind the adaptive icon, matching the PWA maskable icon. -->
+    <color name="ic_launcher_background">#FFFFFFFF</color>
+</resources>
