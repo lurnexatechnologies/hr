@@ -19,9 +19,19 @@ jobs:
           script: |
             cd /home/ubuntu/hr
             git fetch origin main
+            # firebase_credentials.b64 is no longer in git; keep the server's copy across the reset
+            if [ -f firebase_credentials.b64 ]; then cp firebase_credentials.b64 /tmp/firebase_credentials.b64.keep; fi
             git reset --hard origin/main
+            if [ ! -f firebase_credentials.b64 ] && [ -f /tmp/firebase_credentials.b64.keep ]; then mv /tmp/firebase_credentials.b64.keep firebase_credentials.b64; fi
+            chmod 600 firebase_credentials.b64 .env 2>/dev/null || true
             ./venv/bin/pip install -r requirements.txt
             rm -f staticfiles/apk/lurnexa-hrms*
+            # collectstatic never deletes, so assets removed from the repo linger here
+            # and stay publicly reachable. Prune them (globs also catch the hashed and
+            # .gz/.br variants). Done instead of --clear, which would empty staticfiles/
+            # and 500 the running gunicorn until collectstatic finishes.
+            rm -rf staticfiles/img/mipmap-build
+            rm -f staticfiles/apk/decode_icons.py* staticfiles/favicon.ico* staticfiles/img/namelesslogolurnexa*
             ./venv/bin/python manage.py collectstatic --noinput
             ./venv/bin/python fix_prod_db.py
             sudo systemctl restart gunicorn

@@ -9,3 +9,23 @@ staticfiles/
 .env
 firebase_credentials.json
 
+
+# Credentials
+firebase_credentials.b64
+*.pem
+
+# User-uploaded / generated employee data (belongs in media/ or S3, never in git)
+static/employees/
+static/leave_documents/
+static/letters/
+static/receipts/
+
+# Local debugging output
+fix_prod_log.txt
+debug*.txt
+
+# Throwaway/one-off debugging & scratch scripts (keep them out of the repo)
+scratch/
+scratch_*.py
+*.py.temp
+*.py.bak
