@@ -1,10 +1,10 @@
-const CACHE_NAME = 'kyro-people-cache-v10';
+const CACHE_NAME = 'kyro-people-cache-v11';
 const OFFLINE_URL = '/offline/';
 
 // Assets to cache immediately on installation
 const ASSETS_TO_CACHE = [
   OFFLINE_URL,
-  '/manifest.json?v=10',
+  '/manifest.json?v=11',
   '/static/img/kyro-logo-192.png',
   '/static/img/kyro-logo-512.png',
   '/static/img/kyro-logo.png',

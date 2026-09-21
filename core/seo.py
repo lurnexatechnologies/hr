@@ -8,16 +8,27 @@ def serve_favicon(request):
     """
     Serves the site favicon directly with HTTP 200 OK (no 302 redirects)
     so Googlebot, Googlebot-Image, and browser tab crawlers index the logo icon.
-    """
-    favicon_path = os.path.join(settings.BASE_DIR, 'static', 'img', 'kyro-logo.png')
-    if not os.path.exists(favicon_path):
-        favicon_path = os.path.join(settings.BASE_DIR, 'static', 'img', 'namelesslogolurnexa.png')
 
-    if os.path.exists(favicon_path):
-        c_type = 'image/x-icon' if favicon_path.endswith('.ico') else 'image/png'
-        response = FileResponse(open(favicon_path, 'rb'), content_type=c_type)
-        response['Cache-Control'] = 'public, max-age=31536000'
-        return response
+    The asset is chosen from the requested path so each URL gets a correctly
+    sized, correctly typed file instead of one oversized master PNG.
+    """
+    path = request.path.lower()
+    if path.endswith('.ico'):
+        candidates = ['favicon.ico', 'kyro-logo-32.png']
+    elif 'apple-touch-icon' in path:
+        candidates = ['kyro-logo-180.png', 'kyro-logo-192.png']
+    else:
+        candidates = ['kyro-logo-192.png']
+    # Master logo as the universal fallback.
+    candidates.append('kyro-logo.png')
+
+    for name in candidates:
+        favicon_path = os.path.join(settings.BASE_DIR, 'static', 'img', name)
+        if os.path.exists(favicon_path):
+            c_type = 'image/x-icon' if name.endswith('.ico') else 'image/png'
+            response = FileResponse(open(favicon_path, 'rb'), content_type=c_type)
+            response['Cache-Control'] = 'public, max-age=31536000'
+            return response
     raise Http404("Favicon not found")
 
 @require_GET

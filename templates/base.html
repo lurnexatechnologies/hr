@@ -7,17 +7,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Dashboard - Kyro People{% endblock %}</title>
     <!-- Web App Manifest & Mobile PWA Meta -->
-    <link rel="manifest" href="/manifest.json?v=10">
+    <link rel="manifest" href="/manifest.json?v=11">
     <meta name="application-name" content="Kyro People">
     <meta name="apple-mobile-web-app-title" content="Kyro People">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="theme-color" content="#0f172a">
     <!-- Favicon & Touch Icons -->
-    <link rel="shortcut icon" href="/favicon.ico?v=10" type="image/x-icon">
-    <link rel="icon" type="image/png" sizes="32x32" href="{% static 'img/kyro-logo.png' %}?v=10">
-    <link rel="icon" type="image/png" sizes="192x192" href="{% static 'img/kyro-logo-192.png' %}?v=10">
-    <link rel="apple-touch-icon" sizes="180x180" href="{% static 'img/kyro-logo-192.png' %}?v=10">
+    <link rel="shortcut icon" href="/favicon.ico?v=11" type="image/x-icon">
+    <link rel="icon" type="image/png" sizes="32x32" href="{% static 'img/kyro-logo-32.png' %}?v=11">
+    <link rel="icon" type="image/png" sizes="192x192" href="{% static 'img/kyro-logo-192.png' %}?v=11">
+    <link rel="apple-touch-icon" sizes="180x180" href="{% static 'img/kyro-logo-180.png' %}?v=11">
     <!-- Google Fonts: Inter -->
     <link href="{% static 'vendor/google-fonts/inter.css' %}" rel="stylesheet">
     <!-- Bootstrap 5 CSS -->
@@ -42,6 +42,19 @@
     <script>
         window.CSRF_TOKEN = "{{ csrf_token }}";
         window.USER_IS_AUTHENTICATED = document.body.dataset.authenticated === 'true';
+
+        // All tabs share one login cookie. When another tab switches to a different account
+        // (e.g. another organization) or logs out, reload so this tab never shows one
+        // account's data while acting as another.
+        (function() {
+            var me = "{% if request.user.is_authenticated %}{{ request.user.id|escapejs }}{% endif %}";
+            try { localStorage.setItem('kyro_active_user', me); } catch (e) {}
+            window.addEventListener('storage', function(e) {
+                if (e.key === 'kyro_active_user' && e.newValue !== null && e.newValue !== me) {
+                    window.location.reload();
+                }
+            });
+        })();
         if (localStorage.getItem('sidebarStatus') === 'closed') {
             document.body.classList.add('sidebar-closed');
         }
@@ -71,6 +84,10 @@
         if (window.IS_KYRO_MOBILE_APP && window.USER_IS_AUTHENTICATED) {
             localStorage.setItem('kyro_mobile_session_active', 'true');
             sessionStorage.setItem('session_active', 'true');
+            // Tell the server this is the app, so it never applies the web idle timeout / expiry
+            if (document.cookie.indexOf('kyro_mobile_app=true') === -1) {
+                document.cookie = "kyro_mobile_app=true; max-age=315360000; path=/; SameSite=Lax";
+            }
         }
 
         // If authenticated and on website (not mobile app), require a session token per tab.
@@ -474,7 +491,7 @@
             <div class="text-center" style="flex: 1;">
                 <div class="d-flex flex-column align-items-center justify-content-center">
                     <div class="d-flex align-items-center justify-content-center">
-                        <img src="{% static 'img/namelesslogolurnexa.png' %}?v=6" alt="Kyro People Logo" style="height: 35px; margin-right: 12px; width: auto;">
+                        <img src="{% static 'img/kyro-logo.png' %}?v=6" alt="Kyro People Logo" style="height: 35px; margin-right: 12px; width: auto;">
                         <h4 class="mb-0 fw-bold" style="letter-spacing: 4px; color: var(--brand-color); font-family: 'Inter', sans-serif;">KYRO PEOPLE</h4>
                     </div>
                     <span class="text-muted fw-semibold" style="font-size: 0.65rem; letter-spacing: 1.5px; margin-top: -2px;">Key Your Resources</span>
@@ -632,8 +649,29 @@
                 document.getElementById('kyroAlertMessage').innerText = message;
                 
                 modal.show();
+            },
+            // Submit a POST (with CSRF token) to a URL. Used for actions that change data.
+            post: function(url) {
+                const form = document.createElement('form');
+                form.method = 'POST';
+                form.action = url;
+                form.style.display = 'none';
+                const token = document.createElement('input');
+                token.type = 'hidden';
+                token.name = 'csrfmiddlewaretoken';
+                token.value = window.CSRF_TOKEN;
+                form.appendChild(token);
+                document.body.appendChild(form);
+                form.submit();
             }
         };
+        // Links marked data-post submit as POST instead of navigating with GET
+        document.addEventListener('click', function(e) {
+            const link = e.target.closest('a[data-post]');
+            if (!link || e.defaultPrevented) return;
+            e.preventDefault();
+            KyroPeople.post(link.href);
+        });
         const Kyro = KyroPeople;
         const Lurnexa = KyroPeople;
 
@@ -1138,7 +1176,7 @@
                 try {
                     new Notification(title, {
                         body: body,
-                        icon: '/static/img/namelesslogolurnexa.png'
+                        icon: '/static/img/kyro-logo.png'
                     });
                 } catch (e) {
                     console.error('Failed to trigger Web Notification:', e);
@@ -1234,7 +1272,9 @@
         });
 
         // --- Premium Inactivity Auto-Logout with Multi-Tab Sync ---
+        // Website only: the mobile app stays logged in until the user taps Log out.
         (function() {
+            if (window.IS_KYRO_MOBILE_APP) return;
             const INACTIVITY_TIMEOUT = 3600000; // 1 hour in ms
             const LAST_ACTIVE_KEY = 'kyro_last_active';
             const CHECK_INTERVAL = 10000; // Check every 10s
