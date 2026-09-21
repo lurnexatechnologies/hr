@@ -392,9 +392,10 @@ function executeToggleActive() {
     confirmBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span> Updating...`;
 
     fetch(`/employees/toggle-active/${currentToggleEmpId}/?ajax=1`, {
-        method: 'GET',
+        method: 'POST',
         headers: {
-            'X-Requested-With': 'XMLHttpRequest'
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRFToken': window.CSRF_TOKEN
         }
     })
     .then(response => response.json())

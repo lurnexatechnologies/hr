@@ -39,7 +39,7 @@
                                     {% if request.user.passport_photo %}
                                         <img src="{% if request.user.passport_photo|slice:':4' == 'http' %}{{ request.user.passport_photo }}{% else %}/media/{{ request.user.passport_photo }}{% endif %}" alt="Current" style="width: 100%; height: 100%; object-fit: cover;">
                                     {% else %}
-                                        <div class="w-100 h-100 d-flex align-items-center justify-content-center text-muted small">{{ request.user.first_name|first }}</div>
+                                        <div class="w-100 h-100 d-flex align-items-center justify-content-center text-muted small">{{ request.user.first_name|default:"U"|first }}</div>
                                     {% endif %}
                                 </div>
                                 <input type="file" name="passport_photo" class="form-control bg-light border-0 py-2" accept="image/*">

@@ -9,11 +9,12 @@ from core.dynamodb_service import (
     PayslipsTable, ExpensesTable, ResignationsTable, 
     ReportingHierarchyTable, LoginHistoryTable, WFHRequestsTable
 )
-from core.utils import save_uploaded_file, send_notification, get_lurnexa_logo_base64, get_authorized_signature_stamp_base64, get_local_date, get_local_now, resolve_workflow_step, get_org_name
+from core.utils import save_uploaded_file, send_notification, get_lurnexa_logo_base64, get_authorized_signature_stamp_base64, get_local_date, get_local_now, resolve_workflow_step, get_org_name, can_act_on_request
 from boto3.dynamodb.conditions import Key
 import datetime
 import uuid
 import json
+from decimal import Decimal
 from django.template.loader import render_to_string
 import io
 from xhtml2pdf import pisa
@@ -66,8 +67,6 @@ def html_to_pdf_bytes(html_content):
 def save_employee_letter_if_not_exists(emp_id, letter_type, html_content):
     try:
         from core.dynamodb_service import EmployeeLettersTable
-        from boto3.dynamodb.conditions import Key
-        import uuid
         from django.core.files.base import ContentFile
         from django.core.files.storage import default_storage
 
@@ -113,7 +112,19 @@ class ExpensesView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnboardingM
         description = request.POST.get('description')
         receipt = request.FILES.get('receipt')
         req_id = str(uuid.uuid4())
-        
+
+        try:
+            amount_val = Decimal(str(amount).strip())
+        except Exception:
+            amount_val = None
+        if amount_val is None or not amount_val.is_finite() or amount_val <= 0:
+            messages.error(request, "Please enter a valid expense amount greater than zero.")
+            return redirect('expenses_view')
+        if not category or not (description or '').strip():
+            messages.error(request, "Category and description are required.")
+            return redirect('expenses_view')
+        amount = str(amount_val)
+
         user_emp_id = request.user.employee_id
         
         user_role = request.user.role
@@ -378,12 +389,16 @@ class ExpenseApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateV
 
 class ApproveExpenseView(FeatureRequiredMixin, ManagerRequiredMixin, View):
     required_feature = 'expense_management'
-    def get(self, request, emp_id, req_id):
+    def post(self, request, emp_id, req_id):
         user_role = request.user.role
         expense = ExpensesTable.get_item({'EmployeeID': emp_id, 'RequestID': req_id})
         
         if not expense:
             messages.error(request, "Expense record not found.")
+            return redirect('expense_approvals')
+
+        if not can_act_on_request(request.user, expense):
+            messages.error(request, "This claim is awaiting approval from someone else.")
             return redirect('expense_approvals')
 
         new_status = 'Approved'
@@ -475,7 +490,15 @@ class ApproveExpenseView(FeatureRequiredMixin, ManagerRequiredMixin, View):
 
 class RejectExpenseView(FeatureRequiredMixin, ManagerRequiredMixin, View):
     required_feature = 'expense_management'
-    def get(self, request, emp_id, req_id):
+    def post(self, request, emp_id, req_id):
+        existing_expense = ExpensesTable.get_item({'EmployeeID': emp_id, 'RequestID': req_id})
+        if not existing_expense:
+            messages.error(request, "Expense record not found.")
+            return redirect('expense_approvals')
+        if not can_act_on_request(request.user, existing_expense):
+            messages.error(request, "This claim is awaiting approval from someone else.")
+            return redirect('expense_approvals')
+
         ExpensesTable.update_item(
             Key={'EmployeeID': emp_id, 'RequestID': req_id},
             UpdateExpression="SET #s = :val, RejectedBy = :u, RejectionDate = :d, ProcessedBy = :pb",
@@ -509,7 +532,7 @@ class RejectExpenseView(FeatureRequiredMixin, ManagerRequiredMixin, View):
 
 class ProcessPaymentView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'expense_management'
-    def get(self, request, emp_id, req_id):
+    def post(self, request, emp_id, req_id):
         ExpensesTable.update_item(
             Key={'EmployeeID': emp_id, 'RequestID': req_id},
             UpdateExpression="SET PaymentStatus = :p, PaymentDate = :d, ProcessedBy = :pb",
@@ -694,7 +717,7 @@ class ResignationApprovalsView(FeatureRequiredMixin, HRRequiredMixin, TemplateVi
 
 class ProcessResignationView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'resignation_workflow'
-    def get(self, request, emp_id, action):
+    def post(self, request, emp_id, action):
         if action == 'approve':
             from core.dynamodb_service import AssetsTable
             try:
@@ -796,7 +819,7 @@ class ProcessResignationView(FeatureRequiredMixin, HRRequiredMixin, View):
 
 class DeleteEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'resignation_workflow'
-    def get(self, request, emp_id):
+    def post(self, request, emp_id):
         emp = EmployeesTable.get_item({'EmployeeID': emp_id})
         if not emp:
             messages.error(request, "Employee not found.")
@@ -910,10 +933,14 @@ class WFHApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateView)
 
 class ApproveWFHView(FeatureRequiredMixin, ManagerRequiredMixin, View):
     required_feature = 'wfh_requests'
-    def get(self, request, emp_id, req_id):
+    def post(self, request, emp_id, req_id):
         user_role = request.user.role
         wfh = WFHRequestsTable.get_item({'EmployeeID': emp_id, 'RequestID': req_id})
         if not wfh: return redirect('wfh_approvals')
+
+        if not can_act_on_request(request.user, wfh):
+            messages.error(request, "This request is awaiting approval from someone else.")
+            return redirect('wfh_approvals')
         
         org_id = getattr(request.user, 'org_id', None)
         current_status = wfh.get('Status', 'Pending')
@@ -974,7 +1001,15 @@ class ApproveWFHView(FeatureRequiredMixin, ManagerRequiredMixin, View):
 
 class RejectWFHView(FeatureRequiredMixin, ManagerRequiredMixin, View):
     required_feature = 'wfh_requests'
-    def get(self, request, emp_id, req_id):
+    def post(self, request, emp_id, req_id):
+        existing_wfh = WFHRequestsTable.get_item({'EmployeeID': emp_id, 'RequestID': req_id})
+        if not existing_wfh:
+            messages.error(request, "WFH request not found.")
+            return redirect('wfh_approvals')
+        if not can_act_on_request(request.user, existing_wfh):
+            messages.error(request, "This request is awaiting approval from someone else.")
+            return redirect('wfh_approvals')
+
         WFHRequestsTable.update_item(Key={'EmployeeID': emp_id, 'RequestID': req_id}, UpdateExpression="SET #s = :val, RejectedBy = :u, RejectionDate = :d, ProcessedBy = :pb", ExpressionAttributeNames={'#s': 'Status'}, ExpressionAttributeValues={':val': 'Rejected', ':u': request.user.employee_id, ':d': get_local_date().isoformat(), ':pb': request.user.employee_id})
         # Notify Employee
         wfh = WFHRequestsTable.get_item({'EmployeeID': emp_id, 'RequestID': req_id})

@@ -21,8 +21,8 @@ class DynamoUser:
         
         # Additional fields
         self.employee_id = data.get('EmployeeID') or data.get('UserID')
-        self.first_name = data.get('FirstName', '')
-        self.last_name = data.get('LastName', '')
+        self.first_name = data.get('FirstName') or ''
+        self.last_name = data.get('LastName') or ''
         self.passport_photo = data.get('PassportPhoto')
         self.onboarding_status = data.get('OnboardingStatus', 'Approved') # Default to Approved for existing employees
         self.rejection_reason = data.get('RejectionReason', '')

@@ -27,6 +27,8 @@ def _get_org_cached(org_id):
             return org
     except Exception as e:
         logger.error(f"Error fetching organization details: {e}")
+        if cached:
+            return cached[0]  # a stale copy beats dropping the user's org context
     return None
 
 
@@ -139,7 +141,20 @@ class DynamoDBAuthMiddleware:
                         request.COOKIES.get('kyro_mobile_app') == 'true'
                     )
 
-                    if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN'] and valid_tokens and session_token not in valid_tokens:
+                    # Sessions ended by logout or a password reset must stay dead, even for the
+                    # mobile app (whose unknown tokens are otherwise auto-healed below)
+                    revoked_tokens = user_data.get('RevokedSessionTokens') or []
+                    invalid_before = int(user_data.get('SessionsInvalidBefore') or 0)
+                    is_revoked = bool(
+                        (session_token and isinstance(revoked_tokens, list) and session_token in revoked_tokens) or
+                        (invalid_before and int(request.session.get('login_time') or 0) < invalid_before)
+                    )
+
+                    if is_revoked:
+                        for key in ('user_id', 'session_token', 'last_activity', 'login_time'):
+                            request.session.pop(key, None)
+                        request.user = DynamoAnonymousUser()
+                    elif valid_tokens and session_token not in valid_tokens:
                         if is_mobile:
                             # MOBILE APP SESSION AUTO-HEALING & PROTECTION
                             # Mobile app sessions are persistent — automatically restore token to DB ActiveSessions
@@ -198,6 +213,10 @@ class DynamoDBAuthMiddleware:
                         emp_data = None
                         if emp_id:
                             emp_data = EmployeesTable.get_item({'EmployeeID': emp_id})
+                            # Employee IDs are shared across tenants; never borrow another org's record
+                            if emp_data and user_data.get('OrgID') and emp_data.get('OrgID') and emp_data.get('OrgID') != user_data.get('OrgID'):
+                                logger.error(f"EmployeeID {emp_id} belongs to org {emp_data.get('OrgID')}, but user {user_id} is in org {user_data.get('OrgID')}")
+                                emp_data = None
                             if emp_data:
                                 user_data['FirstName'] = emp_data.get('FirstName', '')
                                 user_data['LastName'] = emp_data.get('LastName', '')
@@ -214,7 +233,9 @@ class DynamoDBAuthMiddleware:
                             from core.dynamodb_service import OrganizationsTable
                             try:
                                 all_orgs = OrganizationsTable.scan()
-                                if all_orgs:
+                                # Only safe for single-tenant legacy data: with several orgs we
+                                # can't know which one this user belongs to, so don't guess
+                                if len(all_orgs) == 1:
                                     fallback_org = all_orgs[0]
                                     fallback_org_id = fallback_org.get('OrgID')
                                     if fallback_org_id:
@@ -240,7 +261,6 @@ class DynamoDBAuthMiddleware:
                         if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN'] and not user_data.get('IsActive', True):
                             if 'user_id' in request.session:
                                 del request.session['user_id']
-                            from django.contrib import messages
                             messages.error(request, "This profile is deactivated. Please contact HR to reactivate.")
                             request.user = DynamoAnonymousUser()
                         else:
@@ -252,16 +272,10 @@ class DynamoDBAuthMiddleware:
                             if org_id:
                                 org = _get_org_cached(org_id)
                             
-                            if not org:
-                                from core.dynamodb_service import OrganizationsTable
-                                try:
-                                    all_orgs = OrganizationsTable.scan()
-                                    if all_orgs:
-                                        org = all_orgs[0]
-                                        org_id = org.get('OrgID')
-                                        request.user.org_id = org_id
-                                except Exception as err:
-                                    logger.error(f"Error resolving org fallback in middleware: {err}")
+                            if not org and org_id:
+                                # Never substitute another tenant's org (e.g. after a transient
+                                # DynamoDB error); fall through to the default plan below instead
+                                logger.error(f"Organization {org_id} could not be loaded for user {user_id}")
 
                             if org:
                                 request.user.org = org
@@ -301,7 +315,6 @@ class DynamoDBAuthMiddleware:
                             if not (path.endswith('/notifications/poll/') or 
                                     path.endswith('/api/register-device/') or 
                                     path.endswith('/api/unregister-device/')):
-                                import time
                                 try:
                                     UsersTable.update_item(
                                         Key={'UserID': user_id},
@@ -362,7 +375,6 @@ class DynamoDBAuthMiddleware:
             }
 
             if not is_static_or_media and url_name and url_name not in allowed_url_names:
-                from django.shortcuts import redirect
                 return redirect('forbidden_403')
 
         response = self.get_response(request)
@@ -388,7 +400,15 @@ class SessionTimeoutMiddleware:
                 is_mobile_app(request) or 
                 request.COOKIES.get('kyro_mobile_app') == 'true'
             )
-            if not is_mobile:
+            if is_mobile:
+                # A session that wasn't recognised as the mobile app at login (e.g. the WebView
+                # User-Agent didn't match) got the 14-day web expiry. Upgrade it to the permanent
+                # mobile login as soon as we know it's the app.
+                if not request.session.get('is_mobile'):
+                    from django.conf import settings
+                    request.session['is_mobile'] = True
+                    request.session.set_expiry(settings.MOBILE_SESSION_AGE)
+            else:
                 # Skip checking for programmatic background/polling requests and explicit logouts
                 path = request.path
                 if not (path.endswith('/notifications/poll/') or 

@@ -1,33 +1,6 @@
 from django.urls import path, include
 from django.shortcuts import redirect, render
 from django.conf import settings
-import os, shutil
-
-# Ensure distinct generated mockup images exist in static/img
-img_dir = os.path.join(settings.BASE_DIR, "static", "img")
-os.makedirs(img_dir, exist_ok=True)
-src1 = r"C:\Users\ADMIN\.gemini\antigravity-ide\brain\582e381b-984f-42b1-9e17-8119c390c528\lurnexa_dashboard_mockup_1785136171876.png"
-dst1 = os.path.join(img_dir, "lurnexa_dashboard_mockup.png")
-src2 = r"C:\Users\ADMIN\.gemini\antigravity-ide\brain\582e381b-984f-42b1-9e17-8119c390c528\lurnexa_customization_mockup_1785136593371.png"
-dst2 = os.path.join(img_dir, "lurnexa_customization_mockup.png")
-
-if os.path.exists(src1):
-    try: shutil.copy(src1, dst1)
-    except Exception as e: pass
-if os.path.exists(src2):
-    try: shutil.copy(src2, dst2)
-    except Exception as e: pass
-
-favicon_src = os.path.join(img_dir, "namelesslogolurnexa.png")
-if os.path.exists(favicon_src):
-    try:
-        shutil.copy(favicon_src, os.path.join(img_dir, "kyro-logo.png"))
-        shutil.copy(favicon_src, os.path.join(img_dir, "kyro-logo-192.png"))
-        shutil.copy(favicon_src, os.path.join(img_dir, "kyro-logo-512.png"))
-        shutil.copy(favicon_src, os.path.join(img_dir, "favicon.ico"))
-        shutil.copy(favicon_src, os.path.join(settings.BASE_DIR, "static", "favicon.ico"))
-    except Exception:
-        pass
 
 def index_redirect(request):
     if request.user.is_authenticated:
@@ -48,7 +21,6 @@ def index_redirect(request):
         
     return render(request, 'landing_page.html')
 
-from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib.sitemaps.views import sitemap
 from django.views.generic.base import RedirectView

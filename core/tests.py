@@ -9,6 +9,30 @@ from core.dynamodb_service import (
     OnboardingTokensTable, ReportingHierarchyTable, ExpensesTable, WFHRequestsTable, AttendanceTable
 )
 
+def _weekday_after(days_ahead):
+    """A weekday at least `days_ahead` days from today (leave cannot start in the past)."""
+    d = datetime.date.today() + datetime.timedelta(days=days_ahead)
+    while d.weekday() >= 5:
+        d += datetime.timedelta(days=1)
+    return d.isoformat()
+
+
+def _saturday_after(days_ahead=1):
+    d = datetime.date.today() + datetime.timedelta(days=days_ahead)
+    while d.weekday() != 5:
+        d += datetime.timedelta(days=1)
+    return d.isoformat()
+
+
+LEAVE_D1 = _weekday_after(5)
+LEAVE_D2 = _weekday_after(6)
+LEAVE_D3 = _weekday_after(12)
+LEAVE_D4 = _weekday_after(13)
+HOLIDAY_D = _weekday_after(20)
+AFTER_HOLIDAY_D = _weekday_after(21)
+SATURDAY_D = _saturday_after(3)
+
+
 class BusinessLogicTestSuite(TestCase):
     def setUp(self):
         super().setUp()
@@ -260,7 +284,7 @@ class BusinessLogicTestSuite(TestCase):
         
         self.track_cleanup(UsersTable, {'UserID': temp_user_id})
         self.track_cleanup(EmployeesTable, {'EmployeeID': temp_emp_id})
-        self.track_cleanup(LeaveRequestsTable, {'EmployeeID': temp_emp_id, 'LeaveDate': '2026-06-01'})
+        self.track_cleanup(LeaveRequestsTable, {'EmployeeID': temp_emp_id, 'LeaveDate': LEAVE_D1})
         
         UsersTable.put_item(item={
             'UserID': temp_user_id,
@@ -284,8 +308,8 @@ class BusinessLogicTestSuite(TestCase):
         
         response = self.client.post('/leave/apply/', {
             'leave_type': 'Earned Leave (PL)',
-            'start_date': '2026-06-01',
-            'end_date': '2026-06-02',
+            'start_date': LEAVE_D1,
+            'end_date': LEAVE_D2,
             'reason': 'Vacation'
         }, follow=True)
         
@@ -297,8 +321,8 @@ class BusinessLogicTestSuite(TestCase):
         
         response2 = self.client.post('/leave/apply/', {
             'leave_type': 'Unpaid Leave',
-            'start_date': '2026-06-01',
-            'end_date': '2026-06-02',
+            'start_date': LEAVE_D1,
+            'end_date': LEAVE_D2,
             'reason': 'Personal',
             'leave_document': dummy_doc
         }, follow=True)
@@ -336,11 +360,11 @@ class BusinessLogicTestSuite(TestCase):
         
         self.set_session_data({'user_id': temp_user_id})
         
-        # 1. Start date on weekend (2026-05-30 is a Saturday)
+        # 1. Start date on a weekend
         response = self.client.post('/leave/apply/', {
             'leave_type': 'Sick Leave (SL)',
-            'start_date': '2026-05-30',
-            'end_date': '2026-06-01',
+            'start_date': SATURDAY_D,
+            'end_date': LEAVE_D1,
             'reason': 'Sick'
         }, follow=True)
         messages = self.get_msg_texts(response)
@@ -349,15 +373,15 @@ class BusinessLogicTestSuite(TestCase):
         # 2. Start date on public holiday
         HolidaysTable.put_item(item={
             'HolidayID': 'test-h-id',
-            'HolidayDate': '2026-06-03',
+            'HolidayDate': HOLIDAY_D,
             'Name': 'Test Holiday',
             'Type': 'National'
         })
         
         response2 = self.client.post('/leave/apply/', {
             'leave_type': 'Sick Leave (SL)',
-            'start_date': '2026-06-03',
-            'end_date': '2026-06-04',
+            'start_date': HOLIDAY_D,
+            'end_date': AFTER_HOLIDAY_D,
             'reason': 'Sick'
         }, follow=True)
         messages2 = self.get_msg_texts(response2)
@@ -625,7 +649,7 @@ class BusinessLogicTestSuite(TestCase):
         self.track_cleanup(UsersTable, {'UserID': user_a_id})
         self.track_cleanup(ReportingHierarchyTable, {'ManagerID': mgr_m_id, 'EmployeeID': emp_a_id})
         self.track_cleanup(ReportingHierarchyTable, {'ManagerID': mgr_n_id, 'EmployeeID': emp_b_id})
-        self.track_cleanup(LeaveRequestsTable, {'EmployeeID': emp_a_id, 'LeaveDate': '2026-08-03'})
+        self.track_cleanup(LeaveRequestsTable, {'EmployeeID': emp_a_id, 'LeaveDate': LEAVE_D1})
         
         # Setup Hierarchy & Employees
         EmployeesTable.put_item(item={'EmployeeID': mgr_m_id, 'FirstName': 'Manager', 'LastName': 'M', 'OnboardingStatus': 'Approved', 'IsActive': True})
@@ -644,8 +668,8 @@ class BusinessLogicTestSuite(TestCase):
         self.set_session_data({'user_id': user_a_id})
         self.client.post('/leave/apply/', {
             'leave_type': 'Sick Leave (SL)',
-            'start_date': '2026-08-03',
-            'end_date': '2026-08-03',
+            'start_date': LEAVE_D1,
+            'end_date': LEAVE_D1,
             'reason': 'Fever'
         }, follow=True)
 
@@ -663,12 +687,12 @@ class BusinessLogicTestSuite(TestCase):
 
         # Manager M approves the leave
         self.set_session_data({'user_id': user_m_id})
-        self.client.get(f'/leave/approve/{emp_a_id}/2026-08-03/', follow=True)
+        self.client.post(f'/leave/approve/{emp_a_id}/{LEAVE_D1}/', follow=True)
 
         # Check balance and status
         emp_rec = EmployeesTable.get_item(key={'EmployeeID': emp_a_id})
         self.assertEqual(float(emp_rec.get('Balance_SL')), 9.0)
-        leave_rec = LeaveRequestsTable.get_item(key={'EmployeeID': emp_a_id, 'LeaveDate': '2026-08-03'})
+        leave_rec = LeaveRequestsTable.get_item(key={'EmployeeID': emp_a_id, 'LeaveDate': LEAVE_D1})
         self.assertEqual(leave_rec.get('Status'), 'Approved')
 
     def test_14_leave_rejection_workflow(self):
@@ -683,7 +707,7 @@ class BusinessLogicTestSuite(TestCase):
         self.track_cleanup(UsersTable, {'UserID': user_m_id})
         self.track_cleanup(UsersTable, {'UserID': user_a_id})
         self.track_cleanup(ReportingHierarchyTable, {'ManagerID': mgr_m_id, 'EmployeeID': emp_a_id})
-        self.track_cleanup(LeaveRequestsTable, {'EmployeeID': emp_a_id, 'LeaveDate': '2026-08-04'})
+        self.track_cleanup(LeaveRequestsTable, {'EmployeeID': emp_a_id, 'LeaveDate': LEAVE_D3})
 
         EmployeesTable.put_item(item={'EmployeeID': mgr_m_id, 'FirstName': 'Manager', 'LastName': 'M', 'OnboardingStatus': 'Approved', 'IsActive': True})
         EmployeesTable.put_item(item={'EmployeeID': emp_a_id, 'FirstName': 'Employee', 'LastName': 'A', 'OnboardingStatus': 'Approved', 'IsActive': True, 'Balance_SL': '10.0'})
@@ -695,19 +719,19 @@ class BusinessLogicTestSuite(TestCase):
         self.set_session_data({'user_id': user_a_id})
         self.client.post('/leave/apply/', {
             'leave_type': 'Sick Leave (SL)',
-            'start_date': '2026-08-04',
-            'end_date': '2026-08-04',
+            'start_date': LEAVE_D3,
+            'end_date': LEAVE_D3,
             'reason': 'Fever'
         }, follow=True)
 
         # Manager M rejects the leave
         self.set_session_data({'user_id': user_m_id})
-        self.client.get(f'/leave/reject/{emp_a_id}/2026-08-04/', follow=True)
+        self.client.post(f'/leave/reject/{emp_a_id}/{LEAVE_D3}/', follow=True)
 
         # Check balance and status
         emp_rec = EmployeesTable.get_item(key={'EmployeeID': emp_a_id})
         self.assertEqual(float(emp_rec.get('Balance_SL')), 10.0)
-        leave_rec = LeaveRequestsTable.get_item(key={'EmployeeID': emp_a_id, 'LeaveDate': '2026-08-04'})
+        leave_rec = LeaveRequestsTable.get_item(key={'EmployeeID': emp_a_id, 'LeaveDate': LEAVE_D3})
         self.assertEqual(leave_rec.get('Status'), 'Rejected')
 
     def test_15_expense_approval_and_rejection(self):
@@ -767,7 +791,7 @@ class BusinessLogicTestSuite(TestCase):
 
         # Manager M rejects the expense
         self.set_session_data({'user_id': user_m_id})
-        self.client.get(f'/workflows/expenses/reject/{emp_a_id}/{req_id}/', follow=True)
+        self.client.post(f'/workflows/expenses/reject/{emp_a_id}/{req_id}/', follow=True)
         
         exp_rec = ExpensesTable.get_item(key={'EmployeeID': emp_a_id, 'RequestID': req_id})
         self.assertEqual(exp_rec.get('Status'), 'Rejected')
@@ -788,14 +812,14 @@ class BusinessLogicTestSuite(TestCase):
 
         # Manager M approves -> Manager Approved status
         self.set_session_data({'user_id': user_m_id})
-        self.client.get(f'/workflows/expenses/approve/{emp_a_id}/{req_id_2}/', follow=True)
+        self.client.post(f'/workflows/expenses/approve/{emp_a_id}/{req_id_2}/', follow=True)
         
         exp_rec_2 = ExpensesTable.get_item(key={'EmployeeID': emp_a_id, 'RequestID': req_id_2})
         self.assertEqual(exp_rec_2.get('Status'), 'Manager Approved')
 
         # HR Admin approves -> Fully Approved (Status: Approved)
         self.set_session_data({'user_id': hr_user_id})
-        self.client.get(f'/workflows/expenses/approve/{emp_a_id}/{req_id_2}/', follow=True)
+        self.client.post(f'/workflows/expenses/approve/{emp_a_id}/{req_id_2}/', follow=True)
         
         exp_rec_final = ExpensesTable.get_item(key={'EmployeeID': emp_a_id, 'RequestID': req_id_2})
         self.assertEqual(exp_rec_final.get('Status'), 'Approved')
@@ -843,13 +867,13 @@ class BusinessLogicTestSuite(TestCase):
 
         # Manager M approves -> status is Pending HR ADMIN Approval
         self.set_session_data({'user_id': user_m_id})
-        self.client.get(f'/workflows/wfh/approve/{emp_a_id}/{req_id}/', follow=True)
+        self.client.post(f'/workflows/wfh/approve/{emp_a_id}/{req_id}/', follow=True)
         wfh_rec = WFHRequestsTable.get_item(key={'EmployeeID': emp_a_id, 'RequestID': req_id})
         self.assertEqual(wfh_rec.get('Status'), 'Pending HR ADMIN Approval')
 
         # HR Admin approves -> Approved and generates Attendance Record
         self.set_session_data({'user_id': hr_user_id})
-        self.client.get(f'/workflows/wfh/approve/{emp_a_id}/{req_id}/', follow=True)
+        self.client.post(f'/workflows/wfh/approve/{emp_a_id}/{req_id}/', follow=True)
         
         wfh_final = WFHRequestsTable.get_item(key={'EmployeeID': emp_a_id, 'RequestID': req_id})
         self.assertEqual(wfh_final.get('Status'), 'Approved')
@@ -960,7 +984,7 @@ class BusinessLogicTestSuite(TestCase):
 
         # HR Rejects
         self.set_session_data({'user_id': hr_user_id})
-        self.client.get(f'/workflows/resignation/process/{temp_emp_id}/reject/', follow=True)
+        self.client.post(f'/workflows/resignation/process/{temp_emp_id}/reject/', follow=True)
 
         res_rec = ResignationsTable.get_item(key={'EmployeeID': temp_emp_id})
         self.assertEqual(res_rec.get('Status'), 'Rejected')
@@ -976,7 +1000,7 @@ class BusinessLogicTestSuite(TestCase):
 
         # HR Approves
         self.set_session_data({'user_id': hr_user_id})
-        self.client.get(f'/workflows/resignation/process/{temp_emp_id}/approve/', follow=True)
+        self.client.post(f'/workflows/resignation/process/{temp_emp_id}/approve/', follow=True)
 
         res_rec_approved = ResignationsTable.get_item(key={'EmployeeID': temp_emp_id})
         self.assertEqual(res_rec_approved.get('Status'), 'Accepted Resignation')
@@ -1015,7 +1039,6 @@ class TenantIsolationTestSuite(TestCase):
 
     def test_tenant_isolation_enforcement(self):
         """Test that data isolation is enforced between tenants at the DynamoDB TableService layer."""
-        from core.dynamodb_service import EmployeesTable, UsersTable
         
         # 1. Create a mock request/user context for Tenant A
         class MockUser:

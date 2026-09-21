@@ -431,16 +431,40 @@ def process_payroll_logic(employee, attendance, month, year, increment=0, bonus=
         "NetPay": Decimal(str(round(net_salary, 2))),
     }
 
+def has_payroll_access(request):
+    """Payroll is for the org's designated Payroll Manager (or anyone granted payroll_access).
+    Orgs that never designated one fall back to their admins, as before."""
+    user = request.user
+    if 'payroll_access' in (getattr(user, 'permissions', None) or []):
+        return True
+    org = getattr(user, 'org', None) or {}
+    if org.get('PayrollManagerUserID'):
+        return False
+    return getattr(user, 'role', '') in ['Super admin', 'HR ADMIN', 'HR', 'Platform Admin']
+
+
+def _vault_lock_state(user_id):
+    """Failed vault logins are tracked on the user record, not the session cookie, so a
+    replayed older cookie can't reset the counter."""
+    rec = UsersTable.get_item({'UserID': user_id}) or {}
+    return int(rec.get('PayrollFailedAttempts') or 0), float(rec.get('PayrollLockoutUntil') or 0)
+
+
+def _save_vault_lock_state(user_id, attempts, lockout_until):
+    UsersTable.update_item(
+        Key={'UserID': user_id},
+        UpdateExpression="SET PayrollFailedAttempts = :a, PayrollLockoutUntil = :l",
+        ExpressionAttributeValues={':a': int(attempts), ':l': Decimal(str(round(lockout_until, 3)))}
+    )
+
+
 class PayrollRequiredMixin(LoginRequiredMixin):
     """Verify that the user has authorized access to payroll management
     AND has completed secondary payroll authentication."""
     def dispatch(self, request, *args, **kwargs):
         if not request.user.is_authenticated:
             return redirect('login')
-        user_role = getattr(request.user, 'role', '')
-        user_permissions = getattr(request.user, 'permissions', [])
-        
-        if user_role not in ['Super admin', 'HR ADMIN', 'HR', 'Platform Admin'] and 'payroll_access' not in user_permissions:
+        if not has_payroll_access(request):
             return redirect('forbidden_403')
 
         # Enforce secondary payroll authentication
@@ -462,25 +486,13 @@ class PayrollLoginView(FeatureRequiredMixin, LoginRequiredMixin, View):
         if request.session.get('payroll_authenticated'):
             return redirect('manage_payroll')
 
-        # Check role-based access first
-        user_role = getattr(request.user, 'role', '')
-        user_permissions = getattr(request.user, 'permissions', [])
-        if user_role not in ['Super admin', 'HR ADMIN', 'HR', 'Platform Admin'] and 'payroll_access' not in user_permissions:
+        if not has_payroll_access(request):
             return redirect('forbidden_403')
 
-        # Check lockout
-        lockout_until = request.session.get('payroll_lockout_until')
-        is_locked = False
-        remaining_seconds = 0
-        if lockout_until:
-            now_ts = get_local_now().timestamp()
-            if now_ts < lockout_until:
-                is_locked = True
-                remaining_seconds = int(lockout_until - now_ts)
-            else:
-                # Lockout expired — clear
-                request.session.pop('payroll_lockout_until', None)
-                request.session.pop('payroll_failed_attempts', None)
+        _, lockout_until = _vault_lock_state(request.user.user_id)
+        now_ts = get_local_now().timestamp()
+        is_locked = now_ts < lockout_until
+        remaining_seconds = int(lockout_until - now_ts) if is_locked else 0
 
         context = {
             'is_locked': is_locked,
@@ -492,23 +504,17 @@ class PayrollLoginView(FeatureRequiredMixin, LoginRequiredMixin, View):
         import bcrypt
         from django.contrib.auth.hashers import check_password
 
-        # Check role-based access first
-        user_role = getattr(request.user, 'role', '')
-        user_permissions = getattr(request.user, 'permissions', [])
-        if user_role not in ['Super admin', 'HR ADMIN', 'HR', 'Platform Admin'] and 'payroll_access' not in user_permissions:
+        if not has_payroll_access(request):
             return redirect('forbidden_403')
 
-        # Check lockout
-        lockout_until = request.session.get('payroll_lockout_until')
+        attempts, lockout_until = _vault_lock_state(request.user.user_id)
+        now_ts = get_local_now().timestamp()
+        if now_ts < lockout_until:
+            remaining = int(lockout_until - now_ts)
+            messages.error(request, f"Account locked. Try again in {remaining // 60} min {remaining % 60} sec.")
+            return redirect('payroll_login')
         if lockout_until:
-            now_ts = get_local_now().timestamp()
-            if now_ts < lockout_until:
-                remaining = int(lockout_until - now_ts)
-                messages.error(request, f"Account locked. Try again in {remaining // 60} min {remaining % 60} sec.")
-                return redirect('payroll_login')
-            else:
-                request.session.pop('payroll_lockout_until', None)
-                request.session.pop('payroll_failed_attempts', None)
+            attempts = 0  # previous lockout has expired
 
         username = (request.POST.get('payroll_username') or '').strip()
         password = (request.POST.get('payroll_password') or '').strip()
@@ -518,7 +524,6 @@ class PayrollLoginView(FeatureRequiredMixin, LoginRequiredMixin, View):
             return redirect('payroll_login')
 
         # Look up the current user's stored password hash & vault username from DynamoDB
-        from core.dynamodb_service import UsersTable
         user_data = UsersTable.get_item({'UserID': request.user.user_id})
         if not user_data:
             messages.error(request, "Authentication failed. User record not found.")
@@ -548,22 +553,20 @@ class PayrollLoginView(FeatureRequiredMixin, LoginRequiredMixin, View):
 
         if is_user_valid and is_pw_valid:
             # Clear failed attempts and grant access
-            request.session.pop('payroll_failed_attempts', None)
-            request.session.pop('payroll_lockout_until', None)
+            if attempts or lockout_until:
+                _save_vault_lock_state(request.user.user_id, 0, 0)
             request.session['payroll_authenticated'] = True
             messages.success(request, "Payroll access granted. Welcome to Payroll Management.")
             return redirect('manage_payroll')
         else:
             # Increment failed attempts
-            attempts = request.session.get('payroll_failed_attempts', 0) + 1
-            request.session['payroll_failed_attempts'] = attempts
-
+            attempts += 1
             remaining = self.MAX_ATTEMPTS - attempts
             if attempts >= self.MAX_ATTEMPTS:
-                lockout_ts = get_local_now().timestamp() + self.LOCKOUT_SECONDS
-                request.session['payroll_lockout_until'] = lockout_ts
+                _save_vault_lock_state(request.user.user_id, 0, get_local_now().timestamp() + self.LOCKOUT_SECONDS)
                 messages.error(request, f"Too many failed attempts. Account locked for {self.LOCKOUT_SECONDS // 60} minutes.")
             else:
+                _save_vault_lock_state(request.user.user_id, attempts, 0)
                 messages.error(request, f"Incorrect Vault credentials. {remaining} attempt(s) remaining.")
 
             return redirect('payroll_login')
@@ -574,7 +577,6 @@ class ChangePayrollVaultCredentialsView(FeatureRequiredMixin, PayrollRequiredMix
     def post(self, request):
         import bcrypt
         from django.contrib.auth.hashers import check_password, make_password
-        from core.dynamodb_service import UsersTable
 
         old_username = (request.POST.get('old_vault_username') or '').strip()
         old_password = (request.POST.get('old_vault_password') or '').strip()
@@ -827,7 +829,6 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
         return render(request, 'payroll/manage.html', context)
 
     def post(self, request):
-        import calendar
         from core.utils import apply_pending_hikes
         apply_pending_hikes()
         today = get_local_date()
@@ -961,7 +962,6 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
 
         if is_final:
             # 0 Approval steps configured (Auto-Approved immediately)
-            from core.dynamodb_service import PayslipsTable
             count = 0
             for item in batch_data:
                 try:
@@ -1012,7 +1012,22 @@ class DownloadPayslipView(FeatureRequiredMixin, LoginRequiredMixin, View):
         target_emp_id = emp_id if (emp_id and request.user.role in ['HR ADMIN', 'Super admin', 'Platform Admin']) else request.user.employee_id
         record = PayslipsTable.get_item({'EmployeeID': target_emp_id, 'MonthYear': month_year})
         if not record: return HttpResponse("Payslip not found.", status=404)
-            
+
+        # Employees must not get a scheduled payslip before its release time (the payslips page
+        # already hides it; the direct download URL has to enforce the same rule)
+        is_admin_view = request.user.role in ['HR ADMIN', 'Super admin', 'Platform Admin']
+        if not is_admin_view and record.get('ReleaseStatus') == 'Scheduled' and record.get('ScheduledReleaseDate'):
+            try:
+                release_at = datetime.datetime.strptime(
+                    f"{record['ScheduledReleaseDate']} {record.get('ScheduledReleaseTime', '08:00:00')}", "%Y-%m-%d %H:%M:%S")
+                now = get_local_now()
+                if now.tzinfo:
+                    release_at = release_at.replace(tzinfo=now.tzinfo)
+                if now < release_at:
+                    return HttpResponse(f"This payslip will be released on {record['ScheduledReleaseDate']}.", status=404)
+            except ValueError:
+                pass
+
         employee = EmployeesTable.get_item({'EmployeeID': target_emp_id})
         emp_name = f"{employee.get('FirstName', '')} {employee.get('LastName', '')}"
         
@@ -1622,7 +1637,6 @@ class HistoricalPayrollView(FeatureRequiredMixin, LoginRequiredMixin, TemplateVi
                 selected_emp = EmployeesTable.get_item({'EmployeeID': selected_emp_id})
                 context['selected_employee'] = selected_emp
                 
-                from boto3.dynamodb.conditions import Key
                 payslips = PayslipsTable.query(
                     KeyConditionExpression=Key('EmployeeID').eq(selected_emp_id)
                 )

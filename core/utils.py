@@ -133,7 +133,7 @@ def send_notification(employee_id, title, message, n_type='System', icon='fa-bel
                 else:
                     sender_avatar_url = request.build_absolute_uri(settings.MEDIA_URL + photo)
         if not sender_avatar_url:
-            sender_avatar_url = request.build_absolute_uri(settings.STATIC_URL + 'img/namelesslogolurnexa.png')
+            sender_avatar_url = request.build_absolute_uri(settings.STATIC_URL + 'img/kyro-logo.png')
 
     # 1.5 Send Firebase Push Notification asynchronously in a background thread
     def _send_fcm_thread(emp_id, n_title, n_message, notification_type, timestamp):
@@ -586,7 +586,6 @@ def save_uploaded_file(uploaded_file, folder='uploads', org_id=None):
 
 def apply_pending_hikes():
     from core.dynamodb_service import EmployeesTable, EmployeeLettersTable
-    import datetime
     try:
         today = get_local_date().isoformat()
         # Scan for Hike Letters
@@ -670,6 +669,65 @@ def apply_pending_hikes():
         print(f"Error checking pending hikes/promotions: {ex}")
 
 
+def can_act_on_request(user, record):
+    """May `user` approve/reject this leave / WFH / expense record at its current step?
+    HR ADMIN and Super admin can act on any request in their organization; everyone else only on
+    requests assigned to them (ApproverID). Records created before approvers were assigned fall
+    back to the employee's own reporting manager(s)."""
+    if not record:
+        return False
+    role = getattr(user, 'role', '')
+    if role in ('HR ADMIN', 'Super admin'):
+        return True
+    my_id = getattr(user, 'employee_id', None)
+    if not my_id or record.get('EmployeeID') == my_id:
+        return False
+    approver = record.get('ApproverID')
+    if approver:
+        return approver == my_id
+    from core.dynamodb_service import ReportingHierarchyTable
+    from boto3.dynamodb.conditions import Key
+    try:
+        return bool(ReportingHierarchyTable.query(
+            KeyConditionExpression=Key('ManagerID').eq(my_id) & Key('EmployeeID').eq(record.get('EmployeeID'))))
+    except Exception:
+        return False
+
+
+def email_in_use(email):
+    """True if any user in any organization already has this email (case-insensitive).
+    Emails are the login name, so they must be unique across tenants."""
+    from boto3.dynamodb.conditions import Key
+    from core.dynamodb_service import UsersTable
+    email = (email or '').strip()
+    if not email:
+        return False
+    for candidate in {email, email.lower()}:
+        if UsersTable.query(IndexName='EmailIndex', KeyConditionExpression=Key('Email').eq(candidate)):
+            return True
+    if UsersTable.get_item({'UserID': email}) or UsersTable.get_item({'UserID': email.lower()}):
+        return True
+    return False
+
+
+def generate_temp_password(length=12):
+    """Random password that satisfies the portal's strength rules (upper, lower, digit, special)."""
+    import secrets
+    import string
+    specials = '@$!%*#?&'
+    alphabet = string.ascii_letters + string.digits + specials
+    required = [
+        secrets.choice(string.ascii_uppercase),
+        secrets.choice(string.ascii_lowercase),
+        secrets.choice(string.digits),
+        secrets.choice(specials),
+    ]
+    rest = [secrets.choice(alphabet) for _ in range(max(length, 8) - len(required))]
+    chars = required + rest
+    secrets.SystemRandom().shuffle(chars)
+    return ''.join(chars)
+
+
 def safe_float(val, default=0.0):
     if val is None:
         return default
@@ -715,9 +773,8 @@ def get_lurnexa_logo_base64():
     Returns the base64 encoded data URI of the Kyro People logo.
     """
     import base64
-    from django.conf import settings
 
-    path = os.path.join(settings.BASE_DIR, 'static', 'img', 'namelesslogolurnexa.png')
+    path = os.path.join(settings.BASE_DIR, 'static', 'img', 'kyro-logo.png')
     if os.path.exists(path):
         try:
             with open(path, 'rb') as f:
@@ -731,7 +788,6 @@ get_kyro_logo_base64 = get_lurnexa_logo_base64
 
 def get_authorized_stamp_base64():
     import base64
-    from django.conf import settings
     path = os.path.join(settings.BASE_DIR, 'static', 'img', 'authorized_stamp.png')
     if os.path.exists(path):
         try:
@@ -744,7 +800,6 @@ def get_authorized_stamp_base64():
 
 def get_authorized_signature_base64():
     import base64
-    from django.conf import settings
     path = os.path.join(settings.BASE_DIR, 'static', 'img', 'authorized_signature.png')
     if os.path.exists(path):
         try:
@@ -757,7 +812,6 @@ def get_authorized_signature_base64():
 
 def get_authorized_signature_stamp_base64(org_id=None):
     import base64
-    from django.conf import settings
 
     if org_id:
         org_stamps_dir = os.path.join(settings.MEDIA_ROOT, 'org_stamps', str(org_id))

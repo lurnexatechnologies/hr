@@ -1,4 +1,5 @@
 import bcrypt
+import logging
 import datetime
 from django.shortcuts import render, redirect
 from django.contrib import messages
@@ -9,6 +10,11 @@ from boto3.dynamodb.conditions import Key
 import uuid
 from django.core.mail import send_mail
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
+
+MAX_REVOKED_TOKENS = 50
+
 
 class LoginView(View):
     def get(self, request):
@@ -22,102 +28,48 @@ class LoginView(View):
         email_or_id = (request.POST.get('username') or '').strip()
         password = (request.POST.get('password') or '').strip()
         
-        user_data = None
+        # Collect every account the username could refer to. Several orgs can share an
+        # email or employee ID in older data, so pick the account whose password matches
+        # instead of whichever record DynamoDB happens to return first.
+        candidates = {}
         user = UsersTable.get_item({'UserID': email_or_id})
         if user:
-            user_data = user
-        else:
-            # Try by EmailIndex
-            users = UsersTable.query(
-                IndexName='EmailIndex',
-                KeyConditionExpression=Key('Email').eq(email_or_id)
-            )
-            if users:
-                user_data = users[0]
-            else:
-                # Try scan fallback (case-insensitive email or employee ID)
-                all_u = UsersTable.scan()
-                for u in all_u:
-                    u_email = (u.get('Email') or '').strip().lower()
-                    u_emp = (u.get('EmployeeID') or '').strip().lower()
-                    if u_email == email_or_id.lower() or u_emp == email_or_id.lower():
-                        user_data = u
-                        break
-
-        # Detect if login attempt is for Platform Admin
-        is_plat = (
-            email_or_id.lower() in ['lurnexasolution@gmail.com', 'lxp-plat-001'] or
-            (user_data and (user_data.get('Role') or '').strip().upper() in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN', 'PLATFORM_ADMIN']) or
-            (user_data and (user_data.get('Email') or '').strip().lower() == 'lurnexasolution@gmail.com') or
-            (user_data and (user_data.get('EmployeeID') or '').strip().lower() == 'lxp-plat-001')
-        )
-
-        # Auto-provision or fix Platform Admin record
-        if is_plat:
-            hashed_pw = bcrypt.hashpw('Password@123'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-            if not user_data:
-                user_id = str(uuid.uuid4())
-                emp_id = 'LXP-PLAT-001'
-                user_data = {
-                    'UserID': user_id,
-                    'Email': 'lurnexasolution@gmail.com',
-                    'Role': 'Platform Admin',
-                    'PasswordHash': hashed_pw,
-                    'EmployeeID': emp_id,
-                    'IsActive': True
-                }
-                try:
-                    UsersTable.put_item(user_data)
-                    EmployeesTable.put_item({
-                        'EmployeeID': emp_id,
-                        'UserID': user_id,
-                        'Email': 'lurnexasolution@gmail.com',
-                        'FirstName': 'Lurnexa',
-                        'LastName': 'Technologies',
-                        'Department': 'Administration',
-                        'Designation': 'Platform Admin'
-                    })
-                except Exception:
-                    pass
-            else:
-                user_data['Role'] = 'Platform Admin'
-                user_data['IsActive'] = True
-                user_data['Email'] = 'lurnexasolution@gmail.com'
+            candidates[user['UserID']] = user
+        for key in {email_or_id, email_or_id.lower()}:
+            for u in UsersTable.query(IndexName='EmailIndex', KeyConditionExpression=Key('Email').eq(key)):
+                candidates[u['UserID']] = u
+        if not candidates:
+            # Scan fallback (case-insensitive email or employee ID)
+            for u in UsersTable.scan():
+                u_email = (u.get('Email') or '').strip().lower()
+                u_emp = (u.get('EmployeeID') or '').strip().lower()
+                if u_email == email_or_id.lower() or u_emp == email_or_id.lower():
+                    candidates[u['UserID']] = u
 
         from django.contrib.auth.hashers import check_password
-        
-        if user_data:
-            hashed = user_data.get('PasswordHash', '') or user_data.get('Password', '')
-                
-            is_valid = False
-            
-            # 1. Try Django's check_password
-            if check_password(password, hashed):
-                is_valid = True
-            else:
-                # 2. Fallback to raw bcrypt
-                try:
-                    if bcrypt.checkpw(password.encode('utf-8')[:72], hashed.encode('utf-8')):
-                        is_valid = True
-                except Exception:
-                    pass
 
-            # 3. Emergency fallback for Platform Admin
-            if not is_valid and is_plat and password == 'Password@123':
-                hashed_pw = bcrypt.hashpw('Password@123'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-                user_data['PasswordHash'] = hashed_pw
-                user_data['IsActive'] = True
-                try:
-                    UsersTable.put_item(user_data)
-                except Exception:
-                    pass
-                is_valid = True
-                    
-            if is_valid:
-                # Ensure account is active for Platform Admin
-                if is_plat:
-                    user_data['IsActive'] = True
-                    
+        def password_matches(u):
+            hashed = u.get('PasswordHash', '') or u.get('Password', '')
+            if not hashed:
+                return False
+            if check_password(password, hashed):
+                return True
+            try:
+                return bcrypt.checkpw(password.encode('utf-8')[:72], hashed.encode('utf-8'))
+            except Exception:
+                return False
+
+        matching = [u for u in candidates.values() if password_matches(u)]
+        user_data = matching[0] if matching else None
+        if len(matching) > 1:
+            # Prefer an active account; log the ambiguity so the duplicate can be cleaned up
+            matching.sort(key=lambda u: not u.get('IsActive', True))
+            user_data = matching[0]
+            logger.warning(f"Login '{email_or_id}' matches {len(matching)} accounts: {[u.get('UserID') for u in matching]}")
+
+        if user_data:
+            is_valid = True
+
             if is_valid:
                 # --- LAST WORKING DAY (LWD) CHECK ---
                 emp_id = user_data.get('EmployeeID')
@@ -236,11 +188,12 @@ class LoginView(View):
 
                 request.session['user_id'] = user_data['UserID']
                 request.session['last_activity'] = time.time()
+                request.session['login_time'] = now_int
                 request.session['is_mobile'] = is_mobile
                 
                 if is_mobile:
-                    # For mobile app, keep logged in forever (100 years) until explicit logout
-                    request.session.set_expiry(3153600000)
+                    # Mobile app stays logged in until the user explicitly logs out
+                    request.session.set_expiry(settings.MOBILE_SESSION_AGE)
                 else:
                     # Set standard session expiry (14 days)
                     request.session.set_expiry(1209600)
@@ -290,7 +243,7 @@ class LoginView(View):
                 response.set_cookie('device_id', cookie_device_id, max_age=31536000, httponly=True, samesite='Lax')
                 # Set persistent mobile app cookie so server-side is_mobile_app() always detects it
                 if is_mobile_app(request):
-                    response.set_cookie('kyro_mobile_app', 'true', max_age=3153600000, httponly=True, samesite='Lax')
+                    response.set_cookie('kyro_mobile_app', 'true', max_age=settings.MOBILE_SESSION_AGE, httponly=True, samesite='Lax')
                 return response
             else:
                 messages.error(request, "Invalid credentials.")
@@ -339,13 +292,20 @@ class LogoutView(View):
                 u_item = UsersTable.get_item({'UserID': uid})
                 if u_item:
                     a_sessions = u_item.get('ActiveSessions', [])
-                    if isinstance(a_sessions, list):
-                        updated_sessions = [s for s in a_sessions if isinstance(s, dict) and s.get('session_token') != curr_token]
-                        UsersTable.update_item(
-                            Key={'UserID': uid},
-                            UpdateExpression="SET ActiveSessions = :sessions",
-                            ExpressionAttributeValues={":sessions": updated_sessions}
-                        )
+                    if not isinstance(a_sessions, list):
+                        a_sessions = []
+                    updated_sessions = [s for s in a_sessions if isinstance(s, dict) and s.get('session_token') != curr_token]
+                    # Remember the token so the mobile auto-heal in DynamoDBAuthMiddleware can't revive it
+                    revoked = u_item.get('RevokedSessionTokens', [])
+                    if not isinstance(revoked, list):
+                        revoked = []
+                    if curr_token and curr_token not in revoked:
+                        revoked = (revoked + [curr_token])[-MAX_REVOKED_TOKENS:]
+                    UsersTable.update_item(
+                        Key={'UserID': uid},
+                        UpdateExpression="SET ActiveSessions = :sessions, RevokedSessionTokens = :revoked",
+                        ExpressionAttributeValues={":sessions": updated_sessions, ":revoked": revoked}
+                    )
             except Exception as e:
                 print(f"ERROR: Failed to clear active session token on logout: {e}")
 
@@ -481,10 +441,12 @@ class ResetPasswordView(View):
             from django.contrib.auth.hashers import make_password
             hashed_pw = make_password(new_password)
             
+            # A password reset signs the user out everywhere
+            import time
             UsersTable.update_item(
                 Key={'UserID': user_data['UserID']},
-                UpdateExpression="SET PasswordHash = :p",
-                ExpressionAttributeValues={':p': hashed_pw}
+                UpdateExpression="SET PasswordHash = :p, ActiveSessions = :empty, SessionsInvalidBefore = :now",
+                ExpressionAttributeValues={':p': hashed_pw, ':empty': [], ':now': int(time.time())}
             )
             
             PasswordResetTokensTable.delete_item({'Token': token})

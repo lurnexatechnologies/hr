@@ -197,7 +197,6 @@ class HRDashboardView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
         context['payroll_values'] = [round(val, 2) for val in dept_payroll.values()]
 
         # 6. Last 7 Days Attendance Trend
-        import datetime
         seven_days_ago = (today_date - datetime.timedelta(days=7)).strftime('%Y-%m-%d')
         recent_attendance = AttendanceTable.scan(
             FilterExpression=Key('RecordDate').gte(seven_days_ago)
@@ -724,8 +723,6 @@ class SettingsView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         user = self.request.user
         try:
-            from core.dynamodb_service import LoginHistoryTable
-            from boto3.dynamodb.conditions import Key
             
             # Login History (Sidebar - Last 5)
             sidebar_history = LoginHistoryTable.query(
@@ -757,7 +754,6 @@ class SettingsView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
         new_password = request.POST.get('new_password', '').strip()
         confirm_password = request.POST.get('confirm_password', '').strip()
         
-        from core.dynamodb_service import UsersTable, EmployeesTable
         from django.core.files.storage import FileSystemStorage
         import os
         import re
@@ -815,9 +811,13 @@ class SettingsView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
                 del user_record['Password']
             password_changed = True
 
-        user_record['FirstName'] = first_name
-        user_record['LastName'] = last_name
-        
+        # Only change names that were actually submitted: the settings form has no last-name
+        # field, and a missing field must not wipe the stored value
+        if first_name is not None and first_name.strip():
+            user_record['FirstName'] = first_name.strip()
+        if last_name is not None and last_name.strip():
+            user_record['LastName'] = last_name.strip()
+
         if passport_photo:
             fs = FileSystemStorage()
             filename = fs.save(f"profiles/{user.user_id}_{passport_photo.name}", passport_photo)
@@ -829,8 +829,10 @@ class SettingsView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
         if user.employee_id:
             emp_record = EmployeesTable.get_item({'EmployeeID': user.employee_id})
             if emp_record:
-                emp_record['FirstName'] = first_name
-                emp_record['LastName'] = last_name
+                if first_name is not None and first_name.strip():
+                    emp_record['FirstName'] = first_name.strip()
+                if last_name is not None and last_name.strip():
+                    emp_record['LastName'] = last_name.strip()
                 if passport_photo:
                     emp_record['PassportPhoto'] = user_record['PassportPhoto']
                 EmployeesTable.put_item(emp_record)
@@ -903,7 +905,7 @@ class NotificationsView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
 
 class DeleteNotificationView(FeatureRequiredMixin, LoginRequiredMixin, View):
     required_feature = 'ess_portal'
-    def get(self, request, timestamp):
+    def post(self, request, timestamp):
         user_emp_id = request.user.employee_id
         if timestamp == 'Today':
             # Handle birthday notifications by dismissing them for session
@@ -922,6 +924,14 @@ class DeleteNotificationView(FeatureRequiredMixin, LoginRequiredMixin, View):
 class NotificationDetailView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
     required_feature = 'ess_portal'
     template_name = 'core/notification_detail.html'
+
+    def get(self, request, *args, **kwargs):
+        context = self.get_context_data(**kwargs)
+        if not context.get('notification'):
+            # Deleted or stale link (e.g. from an old push notification)
+            messages.info(request, "That notification is no longer available.")
+            return redirect('notifications')
+        return self.render_to_response(context)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1613,11 +1623,6 @@ class SuperAdminApprovalsView(FeatureRequiredMixin, SuperAdminRequiredMixin, Tem
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        from core.dynamodb_service import (
-            EmployeesTable, PayrollApprovalsTable, WFHRequestsTable, 
-            ResignationsTable, ExpensesTable, UsersTable
-        )
-        from boto3.dynamodb.conditions import Key
         
         all_employees = EmployeesTable.scan()
         all_users = UsersTable.scan()
@@ -1687,7 +1692,6 @@ class HRGenerateLetterView(FeatureRequiredMixin, HRRequiredMixin, View):
         from core.utils import apply_pending_hikes
         apply_pending_hikes()
         from core.dynamodb_service import EmployeesTable, UsersTable, EmployeeLettersTable
-        import datetime
         all_employees = EmployeesTable.scan()
         all_users = UsersTable.scan()
         current_user_role = request.user.role
@@ -1741,7 +1745,6 @@ class HRGenerateLetterView(FeatureRequiredMixin, HRRequiredMixin, View):
         # Sort letters by GeneratedDate descending
         letters_list = sorted(letters_list, key=lambda x: x.get('GeneratedDate', ''), reverse=True)
         
-        from core.dynamodb_service import DepartmentsTable
         try:
             departments = DepartmentsTable.scan()
             departments = sorted(departments, key=lambda x: x.get('Name', '').lower())
@@ -1770,10 +1773,8 @@ class HRGenerateLetterView(FeatureRequiredMixin, HRRequiredMixin, View):
         effective_date = request.POST.get('effective_date')
         
         from core.dynamodb_service import EmployeesTable, EmployeeLettersTable
-        import uuid, datetime
         emp = EmployeesTable.get_item({'EmployeeID': employee_id})
         if not emp:
-            from django.contrib import messages
             messages.error(request, 'Employee not found.')
             return redirect('hr_generate_letter')
             
@@ -1784,7 +1785,6 @@ class HRGenerateLetterView(FeatureRequiredMixin, HRRequiredMixin, View):
         if letter_type == 'Offer Letter':
             offer_document = request.FILES.get('offer_document')
             if not offer_document:
-                from django.contrib import messages
                 messages.error(request, 'Please upload the Offer Document.')
                 return redirect('hr_generate_letter')
                 
@@ -1801,7 +1801,6 @@ class HRGenerateLetterView(FeatureRequiredMixin, HRRequiredMixin, View):
             }
             EmployeeLettersTable.put_item(letter_item)
             
-            from django.contrib import messages
             messages.success(request, f"Offer Letter uploaded successfully for {emp_name}.")
             return redirect('hr_generate_letter')
 
@@ -2050,7 +2049,6 @@ class HRGenerateLetterView(FeatureRequiredMixin, HRRequiredMixin, View):
         
         EmployeeLettersTable.put_item(letter_item)
         
-        from django.contrib import messages
         if letter_type == 'Hike Letter':
             if hike_applied_immediately:
                 messages.success(request, f"{letter_type} generated successfully for {emp_name} and their CTC has been updated automatically.")
@@ -2070,8 +2068,6 @@ class HRSendLetterEmailView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'hr_letters'
     def get(self, request, employee_id, letter_id):
         from core.dynamodb_service import EmployeesTable, EmployeeLettersTable
-        from django.contrib import messages
-        from core.utils import send_notification
         from django.core.files.storage import default_storage
         import mimetypes
         import os
@@ -2805,8 +2801,6 @@ class RequestFeedback360View(FeatureRequiredMixin, LoginRequiredMixin, View):
             
         try:
             from core.dynamodb_service import Feedback360Table, EmployeesTable
-            import uuid
-            from core.utils import get_local_now, send_notification
             
             user = request.user
             
@@ -2882,7 +2876,6 @@ class SubmitFeedback360View(FeatureRequiredMixin, LoginRequiredMixin, View):
             return redirect('okrs')
             
         try:
-            from decimal import Decimal
             rating_val = Decimal(rating)
             if not (Decimal('1.0') <= rating_val <= Decimal('5.0')):
                 raise ValueError("Rating must be between 1.0 and 5.0")
@@ -2892,7 +2885,6 @@ class SubmitFeedback360View(FeatureRequiredMixin, LoginRequiredMixin, View):
             
         try:
             from core.dynamodb_service import Feedback360Table
-            from core.utils import get_local_now, send_notification
             
             # Get feedback request
             fb_item = Feedback360Table.get_item({'FeedbackID': feedback_id})
@@ -3019,7 +3011,6 @@ class EvaluateOKRView(FeatureRequiredMixin, LoginRequiredMixin, View):
                 messages.error(request, "OKR not found.")
                 return redirect('okrs')
 
-            from decimal import Decimal
             rating = Decimal(rating_str)
             OKRsTable.update_item(
                 Key={'EmployeeID': target_emp_id, 'GoalID': goal_id},
@@ -3137,7 +3128,6 @@ class SubmitManagerReviewView(FeatureRequiredMixin, LoginRequiredMixin, View):
                 status = 'Pending HR Review'
                 remarks = "Manager completed review & recommendations."
                 
-            from decimal import Decimal
             manager_review_data = {
                 'Rating': Decimal(str(rating)),
                 'Comments': comments,
@@ -3293,7 +3283,6 @@ class SubmitFounderApprovalView(FeatureRequiredMixin, LoginRequiredMixin, View):
                 status = 'Approved'
                 audit_remarks = f"Founder approved appraisal. Remarks: {remarks}"
                 
-            from decimal import Decimal
             override_rating = Decimal(override_rating_str) if override_rating_str else None
             override_salary = Decimal(override_salary_str) if override_salary_str else None
             override_bonus = Decimal(override_bonus_str) if override_bonus_str else None
@@ -3403,7 +3392,13 @@ class ManageAppraisalCyclesView(FeatureRequiredMixin, LoginRequiredMixin, View):
         if not cycle_id or not name:
             messages.error(request, "Cycle ID and Name are required.")
             return redirect('okrs')
-            
+
+        # Cycle IDs share one table across all organizations
+        existing_cycle = AppraisalCyclesTable.get_item_unscoped({'CycleID': cycle_id})
+        if existing_cycle and existing_cycle.get('OrgID') and existing_cycle.get('OrgID') != getattr(request.user, 'org_id', None):
+            messages.error(request, f"Cycle ID '{cycle_id}' is already taken. Please choose a different ID (for example, add your company code).")
+            return redirect('okrs')
+
         try:
             item = {
                 'CycleID': cycle_id,
@@ -3501,7 +3496,6 @@ class DownloadAppraisalLetterView(FeatureRequiredMixin, LoginRequiredMixin, View
 
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
-import json
 
 @method_decorator(csrf_exempt, name='dispatch')
 class RegisterDeviceView(LoginRequiredMixin, View):
@@ -3517,7 +3511,6 @@ class RegisterDeviceView(LoginRequiredMixin, View):
                 return JsonResponse({'success': False, 'error': 'Token is required.'}, status=400)
             
             from core.dynamodb_service import DeviceTokensTable
-            from core.utils import get_local_now
             
             DeviceTokensTable.put_item({
                 'EmployeeID': user_emp_id,
@@ -3596,9 +3589,6 @@ class TestPushNotificationView(View):
             return JsonResponse({'success': False, 'error': str(e)}, status=500)
 
 
-from django.views import View
-import uuid
-import datetime
 from auth_custom.mixins import SuperAdminRequiredMixin
 from core.dynamodb_service import DepartmentsTable
 

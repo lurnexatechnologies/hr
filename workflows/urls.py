@@ -16,8 +16,4 @@ urlpatterns = [
     path('wfh/reject/<str:emp_id>/<str:req_id>/', views.RejectWFHView.as_view(), name='reject_wfh'),
     path('resignation/experience-letter/<str:emp_id>/', views.GenerateExperienceLetterView.as_view(), name='generate_experience_letter'),
     path('resignation/pf-letter/<str:emp_id>/', views.GeneratePFLetterView.as_view(), name='generate_pf_letter'),
-    
-    # PF Onboarding Workflow (Deprecated)
-    # path('pf/dashboard/', pf_views.PFWorkflowDashboardView.as_view(), name='pf_dashboard'),
-    # path('pf/tracker/', pf_views.PFWorkflowTrackerView.as_view(), name='pf_tracker'),
 ]

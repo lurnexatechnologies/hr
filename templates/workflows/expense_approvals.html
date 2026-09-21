@@ -103,8 +103,8 @@
                                 <td class="text-muted small" style="max-width: 200px;">{{ r.Description }}</td>
                                 <td class="pe-4 text-end">
                                     <div class="d-flex gap-2 justify-content-end">
-                                        <a href="{% url 'approve_expense' r.EmployeeID r.RequestID %}" class="btn btn-sm btn-success px-3 rounded-pill shadow-sm"><i class="fa-solid fa-check me-1"></i> Approve</a>
-                                        <a href="{% url 'reject_expense' r.EmployeeID r.RequestID %}" class="btn btn-sm btn-outline-danger px-3 rounded-pill shadow-sm"><i class="fa-solid fa-xmark me-1"></i> Reject</a>
+                                        <a href="{% url 'approve_expense' r.EmployeeID r.RequestID %}" data-post class="btn btn-sm btn-success px-3 rounded-pill shadow-sm"><i class="fa-solid fa-check me-1"></i> Approve</a>
+                                        <a href="{% url 'reject_expense' r.EmployeeID r.RequestID %}" data-post class="btn btn-sm btn-outline-danger px-3 rounded-pill shadow-sm"><i class="fa-solid fa-xmark me-1"></i> Reject</a>
                                     </div>
                                 </td>
                             </tr>
@@ -190,7 +190,7 @@
                                         {% if r.PaymentStatus == 'Paid' %}
                                             <span class="badge bg-success text-white px-3 py-2 rounded-pill smaller"><i class="fa-solid fa-check-double me-1"></i> Transferred ({{ r.PaymentDate }})</span>
                                         {% else %}
-                                            <a href="{% url 'process_payment' r.EmployeeID r.RequestID %}" class="btn btn-sm btn-primary rounded-pill px-3 py-1 shadow-sm smaller mb-1">
+                                            <a href="{% url 'process_payment' r.EmployeeID r.RequestID %}" data-post class="btn btn-sm btn-primary rounded-pill px-3 py-1 shadow-sm smaller mb-1">
                                                 <i class="fa-solid fa-money-bill-transfer me-1"></i> Transfer Funds
                                             </a>
                                             <div class="text-muted smaller" style="font-size: 0.65rem;">Due by: {{ r.EstimatedTransferDate|default:"2 days" }}</div>

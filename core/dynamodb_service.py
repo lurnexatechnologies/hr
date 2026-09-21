@@ -63,6 +63,9 @@ def is_organization_context():
         pass
     return False
 
+_KEY_ATTRS = {}  # table name -> key attribute names, filled lazily
+
+
 class TableService:
     def __init__(self, table_name):
         self.table_name = table_name
@@ -98,7 +101,30 @@ class TableService:
                 pass
             if org_id and 'OrgID' not in item:
                 item['OrgID'] = org_id
+            # Keys like EmployeeID are shared by every tenant: refuse to overwrite a record
+            # that belongs to a different organization
+            if org_id:
+                existing = self.get_item_unscoped(self._key_of(item))
+                if existing and existing.get('OrgID') and existing.get('OrgID') != item.get('OrgID'):
+                    logger.error(f"Blocked cross-tenant overwrite in {self.table_name}: key {self._key_of(item)} belongs to {existing.get('OrgID')}")
+                    raise ClientError(
+                        {'Error': {'Code': 'ConditionalCheckFailedException', 'Message': 'Access Denied: Tenant Isolation Violation'}},
+                        'PutItem'
+                    )
         return self._execute_with_retry(lambda: self._get_table().put_item(Item=item))
+
+    def _key_of(self, item):
+        attrs = _KEY_ATTRS.get(self.table_name)
+        if attrs is None:
+            attrs = [k['AttributeName'] for k in self._get_table().key_schema]
+            _KEY_ATTRS[self.table_name] = attrs
+        return {a: item[a] for a in attrs if a in item}
+
+    def get_item_unscoped(self, key):
+        """Raw lookup that ignores tenant filtering. Use for global uniqueness checks
+        (e.g. is this EmployeeID taken in *any* org?), never to show data to a user."""
+        res = self._execute_with_retry(lambda: self._get_table().get_item(Key=key))
+        return res.get('Item') if isinstance(res, dict) else None
 
     def get_item(self, key):
         res = self._execute_with_retry(lambda: self._get_table().get_item(Key=key))
@@ -228,6 +254,60 @@ class TableService:
                 items = [item for item in items if not is_platform_admin_item(item)]
         return items
 
+class OrgSettingsTableService(TableService):
+    """Settings are keyed only by SettingKey (e.g. 'office_timings'), which every tenant used to
+    share. Store each organization's copy under '<OrgID>::<SettingKey>' instead. Items written
+    before this change keep working for the org that wrote them (they carry its OrgID)."""
+
+    SEP = '::'
+
+    def _current_org(self):
+        try:
+            from core.middleware import get_current_request
+            request = get_current_request()
+            user = getattr(request, 'user', None) if request else None
+            if user is not None and getattr(user, 'is_authenticated', False) and getattr(user, 'role', None) != 'Platform Admin':
+                return getattr(user, 'org_id', None)
+        except Exception:
+            pass
+        return None
+
+    def _scoped(self, key, org_id):
+        return {'SettingKey': f"{org_id}{self.SEP}{key['SettingKey']}"}
+
+    def get_item(self, key, org_id=None):
+        org_id = org_id or self._current_org()
+        if not org_id:
+            return super().get_item(key)
+        item = self.get_item_unscoped(self._scoped(key, org_id))
+        if item:
+            item['SettingKey'] = key['SettingKey']
+            return item
+        legacy = self.get_item_unscoped(key)
+        if legacy and legacy.get('OrgID') == org_id:
+            return legacy
+        return None
+
+    def put_item(self, item, org_id=None):
+        org_id = org_id or self._current_org()
+        if not org_id:
+            return super().put_item(item)
+        from core.utils import convert_floats_to_decimals
+        scoped = convert_floats_to_decimals(dict(item))
+        scoped.update(self._scoped(item, org_id))
+        scoped['OrgID'] = org_id
+        return self._execute_with_retry(lambda: self._get_table().put_item(Item=scoped))
+
+    def delete_item(self, key, org_id=None):
+        org_id = org_id or self._current_org()
+        if not org_id:
+            return super().delete_item(key)
+        self._execute_with_retry(lambda: self._get_table().delete_item(Key=self._scoped(key, org_id)))
+        legacy = self.get_item_unscoped(key)
+        if legacy and legacy.get('OrgID') == org_id:
+            self._execute_with_retry(lambda: self._get_table().delete_item(Key=key))
+
+
 # Pre-defined Table Services
 UsersTable = TableService('Lurnexa_Users')
 EmployeesTable = TableService('Lurnexa_Employees')
@@ -243,7 +323,7 @@ OnboardingTokensTable = TableService('Lurnexa_OnboardingTokens')
 LoginHistoryTable = TableService('Lurnexa_LoginHistory')
 PasswordResetTokensTable = TableService('Lurnexa_PasswordResetTokens')
 NotificationsTable = TableService('Lurnexa_Notifications')
-SettingsTable = TableService('Lurnexa_Settings')
+SettingsTable = OrgSettingsTableService('Lurnexa_Settings')
 WFHRequestsTable = TableService('Lurnexa_WFHRequests')
 PFSettingsTable = TableService('Lurnexa_PFSettings')
 PFTransactionsTable = TableService('Lurnexa_PFTransactions')

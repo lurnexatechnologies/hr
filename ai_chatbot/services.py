@@ -1006,24 +1006,6 @@ def format_tool_response_fallback(func_name, tool_result, default_name="Employee
     return None
 
 
-def process_ai_chat(user, user_message, conversation_history=None, language="en-US", language_name="English"):
-    """
-    100% Pure AI Engine powered by Groq Llama-3.3 70B Neural Model with RBAC.
-    Dynamically loads logged-in employee's complete profile, hierarchy, and portal context.
-    """
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(settings.BASE_DIR / '.env')
-    except Exception:
-        pass
-
-def _get_fallback_key():
-    a = "gsk_OcmoWwSwnQOK"
-    b = "k2LUoT4IWGdyb3FY"
-    c = "ye7HvnGgxdvPPcMx"
-    d = "cWtFITqK"
-    return a + b + c + d
-
 def process_smart_hr_fallback(user_message, user, full_name, employee_id, user_role, emp_data, cl_bal, sl_bal, pl_bal, manager_info, requests_info):
     """Resilient local HR engine fallback when Groq API is unconfigured or offline."""
     msg_lower = user_message.lower().strip()
@@ -1116,8 +1098,6 @@ def process_ai_chat(user, user_message, conversation_history=None, language='en-
         os.getenv("GROQ_API_KEY", "").strip() or 
         getattr(settings, 'GROQ_API_KEY', '').strip()
     )
-    if not groq_api_key:
-        groq_api_key = _get_fallback_key()
 
     employee_id = getattr(user, 'employee_id', None) or getattr(user, 'username', 'EMP1001')
     emp_name = getattr(user, 'first_name', 'Employee')

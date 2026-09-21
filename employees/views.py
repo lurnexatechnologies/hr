@@ -758,11 +758,8 @@ class AddEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
         pf_letter = save_uploaded_file(request.FILES.get('pf_letter'), 'employees/docs')
         
         # Simple uniqueness check
-        existing_user = UsersTable.query(
-            IndexName='EmailIndex',
-            KeyConditionExpression=Key('Email').eq(email)
-        )
-        if existing_user:
+        from core.utils import email_in_use
+        if email_in_use(email):
             messages.error(request, "User with this email already exists.")
             return redirect('add_employee')
             
@@ -772,7 +769,8 @@ class AddEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
             return redirect('add_employee')
 
         # Check for duplicate Employee ID
-        if EmployeesTable.get_item({'EmployeeID': custom_employee_id}):
+        # IDs must be unique across ALL organizations (they share one table)
+        if EmployeesTable.get_item_unscoped({'EmployeeID': custom_employee_id}):
             messages.error(request, f"Employee ID {custom_employee_id} already exists.")
             return redirect('add_employee')
             
@@ -789,7 +787,9 @@ class AddEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
         user_id = str(uuid.uuid4())
         employee_id = custom_employee_id
         
-        hashed_pw = bcrypt.hashpw('Password@123'.encode('utf-8')[:72], bcrypt.gensalt()).decode('utf-8')
+        from core.utils import generate_temp_password
+        temp_password = generate_temp_password()
+        hashed_pw = bcrypt.hashpw(temp_password.encode('utf-8')[:72], bcrypt.gensalt()).decode('utf-8')
         
         permissions = []
         if getattr(request.user, 'role', '') == 'Super admin' and request.POST.get('payroll_access') == 'on':
@@ -902,7 +902,30 @@ class AddEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
                 'Department': department or 'General'
             })
         
-        messages.success(request, f"Employee {first_name} {last_name} created successfully with ID {employee_id}.")
+        email_sent = False
+        if email:
+            try:
+                login_url = request.build_absolute_uri('/auth/login/')
+                send_mail(
+                    'Your Kyro People account',
+                    f"Hello {first_name},\n\n"
+                    f"An account has been created for you.\n\n"
+                    f"Login: {login_url}\n"
+                    f"Username: {email} (or Employee ID {employee_id})\n"
+                    f"Temporary password: {temp_password}\n\n"
+                    f"Please change this password from Settings after you first sign in.",
+                    settings.DEFAULT_FROM_EMAIL,
+                    [email],
+                    fail_silently=False,
+                )
+                email_sent = True
+            except Exception as e:
+                print(f"Failed to send account email to {email}: {e}")
+
+        if email_sent:
+            messages.success(request, f"Employee {first_name} {last_name} created successfully with ID {employee_id}. Login details were emailed to {email}.")
+        else:
+            messages.warning(request, f"Employee {first_name} {last_name} created with ID {employee_id}, but the login email could not be sent. Share this temporary password with them securely: {temp_password}")
         return redirect('employee_directory')
 
 class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
@@ -1071,12 +1094,9 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
 
         # --- Email Uniqueness Check ---
         new_email = update_data.get('Email')
-        if new_email and new_email != employee.get('Email'):
-            existing_user = UsersTable.query(
-                IndexName='EmailIndex',
-                KeyConditionExpression=Key('Email').eq(new_email)
-            )
-            if existing_user:
+        if new_email and new_email.strip().lower() != (employee.get('Email') or '').strip().lower():
+            from core.utils import email_in_use
+            if email_in_use(new_email):
                 messages.error(request, f"Error: Email {new_email} is already taken by another user.")
                 return redirect('edit_employee', emp_id=emp_id)
 
@@ -1110,7 +1130,7 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
 
         if new_emp_id and new_emp_id != emp_id:
             # Check for conflict
-            if EmployeesTable.get_item({'EmployeeID': new_emp_id}):
+            if EmployeesTable.get_item_unscoped({'EmployeeID': new_emp_id}):
                 messages.error(request, f"Error: Employee ID {new_emp_id} is already taken.")
                 return redirect('edit_employee', emp_id=emp_id)
 
@@ -1306,11 +1326,7 @@ class BulkOnboardingLinkView(FeatureRequiredMixin, HRRequiredMixin, View):
             
         try:
             import csv
-            import uuid
-            import datetime
             from io import StringIO
-            from django.core.mail import send_mail
-            from django.conf import settings
             
             file_data = file.read().decode('utf-8-sig')
             csv_data = csv.reader(StringIO(file_data), delimiter=',')
@@ -1346,7 +1362,12 @@ class BulkOnboardingLinkView(FeatureRequiredMixin, HRRequiredMixin, View):
                     if sa_users:
                         messages.warning(request, f"Skipped onboarding invitation for {target_email} with Super admin role, as a Super admin already exists for this organization.")
                         continue
-                
+
+                from core.utils import email_in_use
+                if email_in_use(target_email):
+                    messages.warning(request, f"Skipped {target_email}: an account with this email already exists.")
+                    continue
+
                 employee_id = f"TEMP-{uuid.uuid4().hex[:8].upper()}"
                 token = str(uuid.uuid4())
                 
@@ -1424,6 +1445,11 @@ class GenerateOnboardingLinkView(FeatureRequiredMixin, HRRequiredMixin, View):
         
         if not target_email:
             messages.error(request, "Target email is required.")
+            return redirect('add_employee')
+
+        from core.utils import email_in_use
+        if email_in_use(target_email):
+            messages.error(request, f"An account with the email {target_email} already exists.")
             return redirect('add_employee')
 
         token = str(uuid.uuid4())
@@ -1641,11 +1667,8 @@ class SelfOnboardingView(View):
                 pass
 
         # Uniqueness checks
-        existing_user = UsersTable.query(
-            IndexName='EmailIndex',
-            KeyConditionExpression=Key('Email').eq(email)
-        )
-        if existing_user:
+        from core.utils import email_in_use
+        if email_in_use(email):
             messages.error(request, "User with this email already exists.")
             return render(request, 'employees/self_onboarding.html', {'token': token, 'onboarding_policies': onboarding_policies, 'org_name': org_name})
 
@@ -1817,8 +1840,6 @@ class SelfOnboardingView(View):
 
         # Send confirmation email to the employee
         try:
-            from django.core.mail import send_mail
-            from django.conf import settings
             subject = f'Onboarding Details Submitted Successfully to {org_name}'
             message = f"""Hello {employee_item['FirstName']},
 
@@ -1857,6 +1878,12 @@ class OnboardingRequestsView(FeatureRequiredMixin, HRAdminOnlyMixin, TemplateVie
 class ReviewOnboardingView(FeatureRequiredMixin, HRAdminOnlyMixin, TemplateView):
     required_feature = 'onboarding'
     template_name = 'employees/review_onboarding.html'
+
+    def get(self, request, *args, **kwargs):
+        if not EmployeesTable.get_item({'EmployeeID': kwargs.get('emp_id')}):
+            messages.error(request, "Onboarding request not found.")
+            return redirect('onboarding_requests')
+        return super().get(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1918,7 +1945,7 @@ class ApproveOnboardingActionView(FeatureRequiredMixin, HRAdminOnlyMixin, View):
                 messages.error(request, "Employee ID is required for approval.")
                 return redirect('review_onboarding', emp_id=emp_id)
                 
-            if EmployeesTable.get_item({'EmployeeID': new_employee_id}):
+            if EmployeesTable.get_item_unscoped({'EmployeeID': new_employee_id}):
                 messages.error(request, f"Employee ID {new_employee_id} is already in use.")
                 return redirect('review_onboarding', emp_id=emp_id)
 
@@ -2071,7 +2098,7 @@ class ReuploadDocumentsView(FeatureRequiredMixin, LoginRequiredMixin, View):
 
 class ToggleActiveStatusView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'employee_directory'
-    def get(self, request, emp_id):
+    def post(self, request, emp_id):
         employee = EmployeesTable.get_item({'EmployeeID': emp_id})
         if not employee:
             messages.error(request, "Employee not found.")
@@ -2159,7 +2186,7 @@ class ToggleActiveStatusView(FeatureRequiredMixin, HRRequiredMixin, View):
 
 class MoveToExEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'alumni_management'
-    def get(self, request, emp_id):
+    def post(self, request, emp_id):
         employee = EmployeesTable.get_item({'EmployeeID': emp_id})
         if not employee:
             messages.error(request, "Employee not found.")
@@ -2278,7 +2305,6 @@ class EmployeeLettersView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         from core.dynamodb_service import EmployeeLettersTable
-        from boto3.dynamodb.conditions import Key
         
         user_emp_id = self.request.user.employee_id
         try:
@@ -2296,7 +2322,6 @@ class PrintLetterView(FeatureRequiredMixin, LoginRequiredMixin, View):
     required_feature = 'hr_letters'
     def get(self, request, letter_id):
         from core.dynamodb_service import EmployeeLettersTable
-        from boto3.dynamodb.conditions import Key
         from django.http import HttpResponse, Http404
         
         # Allow HR Admin to view other employees' letters if emp_id query param is present
@@ -2348,7 +2373,6 @@ class VerifyPasswordView(FeatureRequiredMixin, LoginRequiredMixin, View):
         from django.http import JsonResponse
         from django.contrib.auth.hashers import check_password
         import json
-        import bcrypt
         
         try:
             data = json.loads(request.body)
@@ -2669,7 +2693,6 @@ class AssetManagementView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
         context['pending_requests_count'] = pending_requests_count
         
         # Filter active employees for assignment dropdown (include Approved and seed/None status, exclude Resigned/Pending/Super Admin)
-        from core.dynamodb_service import UsersTable
         try:
             all_users = UsersTable.scan()
             sa_emp_ids = {u.get('EmployeeID') for u in all_users if u.get('Role') == 'Super admin'}
@@ -2687,7 +2710,6 @@ class AddAssetView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'asset_management'
     def post(self, request):
         from core.dynamodb_service import AssetsTable
-        import uuid
         
         asset_name = request.POST.get('asset_name', '').strip()
         serial_no = request.POST.get('serial_no', '').strip()
@@ -2721,7 +2743,6 @@ class AllocateAssetView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'asset_management'
     def post(self, request, asset_id):
         from core.dynamodb_service import AssetsTable, EmployeesTable
-        from core.utils import get_local_date
         
         employee_id = request.POST.get('employee_id', '').strip()
         if not employee_id:
@@ -2793,12 +2814,10 @@ class ReturnAssetView(FeatureRequiredMixin, HRRequiredMixin, View):
             assigned_to = asset.get('AssignedTo', 'Unknown')
             assignee_name = 'Unknown'
             if assigned_to and assigned_to != 'Unknown':
-                from core.dynamodb_service import EmployeesTable
                 emp = EmployeesTable.get_item({'EmployeeID': assigned_to})
                 if emp:
                     assignee_name = f"{emp.get('FirstName', '')} {emp.get('LastName', '')}"
             
-            from core.utils import get_local_date
             ret_date = get_local_date().strftime('%Y-%m-%d')
             
             # Append return to history list
@@ -2908,8 +2927,6 @@ class RaiseAssetRequestView(FeatureRequiredMixin, LoginRequiredMixin, View):
     required_feature = 'asset_management'
     def post(self, request):
         from core.dynamodb_service import AssetsTable, AssetRequestsTable, EmployeesTable, UsersTable
-        from core.utils import get_local_date
-        import uuid
         
         asset_id = request.POST.get('asset_id')
         request_type = request.POST.get('request_type') # 'Complaint' or 'Exchange'
@@ -3027,7 +3044,6 @@ class HandleAssetRequestView(FeatureRequiredMixin, HRRequiredMixin, View):
                 asset = AssetsTable.get_item({'AssetID': asset_id})
                 if asset and asset.get('Status') == 'Assigned':
                     # Unassign asset and make it Available with Needs Repair condition
-                    from core.utils import get_local_date
                     ret_date = get_local_date().strftime('%Y-%m-%d')
                     
                     assigned_to = asset.get('AssignedTo', 'Unknown')

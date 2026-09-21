@@ -140,7 +140,7 @@
                                 <td class="ps-4 fw-medium py-3"><i class="fa-regular fa-calendar me-2 text-muted"></i>
                                     {{ record.DisplayDate }}</td>
                                 <td>{{ record.ClockIn|default:"-" }}</td>
-                                <td>{{ record.ClockOut|default:"-" }}</td>
+                                <td>{{ record.ClockOut|default:"-" }}{% if record.AutoClockOut %} <span class="badge bg-warning bg-opacity-10 text-warning border border-warning rounded-pill ms-1" title="Closed automatically at shift end">Auto</span>{% endif %}</td>
                                 <td class="text-muted small fw-bold">{{ record.TotalHours }} hrs</td>
                                 <td class="text-end pe-4">
                                     {% if record.DisplayStatus == 'In Progress' %}

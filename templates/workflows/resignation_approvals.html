@@ -108,11 +108,11 @@
                                         <i class="fa-solid fa-ban me-1"></i> Blocked
                                     </button>
                                     {% else %}
-                                    <a href="{% url 'process_resignation' r.EmployeeID 'approve' %}" class="btn btn-sm btn-success rounded-pill px-3 me-1">
+                                    <a href="{% url 'process_resignation' r.EmployeeID 'approve' %}" data-post class="btn btn-sm btn-success rounded-pill px-3 me-1">
                                         <i class="fa-solid fa-check me-1"></i> Accept
                                     </a>
                                     {% endif %}
-                                    <a href="{% url 'process_resignation' r.EmployeeID 'reject' %}" class="btn btn-sm btn-outline-danger rounded-pill px-3">
+                                    <a href="{% url 'process_resignation' r.EmployeeID 'reject' %}" data-post class="btn btn-sm btn-outline-danger rounded-pill px-3">
                                         <i class="fa-solid fa-xmark me-1"></i> Reject
                                     </a>
                                 </td>

@@ -197,7 +197,7 @@
                                     {% endif %}
                                 </td>
                                 <td class="text-muted small">{{ emp.clock_in|default:"--" }}</td>
-                                <td class="text-muted small">{{ emp.clock_out|default:"--" }}</td>
+                                <td class="text-muted small">{{ emp.clock_out|default:"--" }}{% if emp.auto_clock_out %} <span class="badge bg-warning bg-opacity-10 text-warning border border-warning rounded-pill ms-1" title="Closed automatically at shift end">Auto</span>{% endif %}</td>
                             </tr>
                             {% endfor %}
                         </tbody>
@@ -259,7 +259,7 @@
                                     {{ emp.shift }}
                                 </td>
                                 <td class="text-dark">{{ emp.clock_in }}</td>
-                                <td class="text-dark">{{ emp.clock_out }}</td>
+                                <td class="text-dark">{{ emp.clock_out }}{% if emp.auto_clock_out %} <span class="badge bg-warning bg-opacity-10 text-warning border border-warning rounded-pill ms-1" title="Closed automatically at shift end">Auto</span>{% endif %}</td>
                                 <td>
                                     <span class="fw-bold {% if emp.hours >= 8 %}text-success{% else %}text-warning{% endif %}">
                                         {{ emp.hours }} hrs
@@ -399,6 +399,25 @@
                             <input type="time" name="night_end_time" class="form-control border-0 bg-light rounded-3 p-3" value="{{ office_timings.NightEndTime|default:"06:00" }}" required>
                         </div>
                     </div>
+
+                    <hr class="my-4">
+
+                    <h6 class="fw-bold mb-3 text-success"><i class="fa-solid fa-clock me-2"></i> Auto Clock-Out</h6>
+                    <div class="form-check form-switch mb-3">
+                        <input class="form-check-input" type="checkbox" role="switch" id="autoClockOutSwitch" name="auto_clock_out" {% if auto_clock_out_enabled %}checked{% endif %}>
+                        <label class="form-check-label small fw-bold text-muted" for="autoClockOutSwitch">
+                            Automatically clock out employees when their shift ends
+                        </label>
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-muted">Grace Period (minutes)</label>
+                            <input type="number" name="auto_clock_out_grace" min="0" max="720" class="form-control border-0 bg-light rounded-3 p-3" value="{{ auto_clock_out_grace|default:30 }}">
+                        </div>
+                    </div>
+                    <p class="small text-muted mt-2 mb-0">
+                        Open records are closed at the shift end time once the grace period has passed, and marked as auto clock-out.
+                    </p>
                 </div>
                 <div class="modal-footer border-top-0 pb-4 px-4">
                     <button type="submit" class="btn btn-primary rounded-pill w-100 py-3 fw-bold shadow-sm">Save All Timings</button>

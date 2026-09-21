@@ -5,7 +5,7 @@ from django.views import View
 from django.views.generic import TemplateView
 from auth_custom.mixins import LoginRequiredMixin, HRRequiredMixin, ManagerRequiredMixin, ApprovedOnboardingMixin, FeatureRequiredMixin
 from core.dynamodb_service import UsersTable, EmployeesTable, LeaveRequestsTable, ReportingHierarchyTable, HolidaysTable
-from core.utils import send_notification, refresh_monthly_leaves, get_initial_leave_balance, safe_float, get_local_date, get_local_now, resolve_workflow_step, get_org_name
+from core.utils import send_notification, refresh_monthly_leaves, get_initial_leave_balance, safe_float, get_local_date, get_local_now, resolve_workflow_step, get_org_name, can_act_on_request
 from boto3.dynamodb.conditions import Key
 import datetime
 import uuid
@@ -35,8 +35,6 @@ class AddHolidayView(FeatureRequiredMixin, HRRequiredMixin, View):
         # --- Holiday Notification ---
         # Notify all active employees about the new holiday addition.
         try:
-            from core.utils import send_notification
-            from core.dynamodb_service import EmployeesTable
             
             all_employees = EmployeesTable.scan()
             for emp in all_employees:
@@ -59,7 +57,7 @@ class AddHolidayView(FeatureRequiredMixin, HRRequiredMixin, View):
 
 class DeleteHolidayView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'holiday_calendar'
-    def get(self, request, holiday_id):
+    def post(self, request, holiday_id):
         if request.user.role == 'Super admin':
             messages.error(request, "Super admin has view-only access and cannot delete holidays.")
             return redirect('company_calendar')
@@ -329,13 +327,23 @@ class ApplyLeaveView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnboardin
         holiday_dates = {h['HolidayDate'] for h in holidays}
         
         # --- Weekend and Holiday validation (server-side) ---
+        if is_half_day:
+            end_date = start_date  # a half day is always a single date
         try:
             start_dt = datetime.datetime.strptime(start_date, '%Y-%m-%d')
             end_dt = datetime.datetime.strptime(end_date, '%Y-%m-%d')
         except (ValueError, TypeError):
             messages.error(request, "Invalid date format. Please select valid dates.")
             return redirect('apply_leave')
-        
+
+        # The date picker blocks these too, but the server must not rely on it
+        if start_dt.date() < get_local_date():
+            messages.error(request, "Leave cannot start in the past. Please select today or a future date.")
+            return redirect('apply_leave')
+        if end_dt < start_dt:
+            messages.error(request, "End date cannot be before the start date.")
+            return redirect('apply_leave')
+
         # Validate Start Date
         if start_dt.weekday() >= 5:  # 5=Saturday, 6=Sunday
             messages.error(request, "Start date falls on a weekend. Please select a weekday.")
@@ -790,7 +798,7 @@ class LeaveApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateVie
 
 class ApproveLeaveView(FeatureRequiredMixin, ManagerRequiredMixin, View):
     required_feature = 'leave_management'
-    def get(self, request, emp_id, leave_date):
+    def post(self, request, emp_id, leave_date):
         # Clean inputs
         emp_id = str(emp_id).strip()
         leave_date = str(leave_date).strip()
@@ -808,6 +816,10 @@ class ApproveLeaveView(FeatureRequiredMixin, ManagerRequiredMixin, View):
             
         if leave_request.get('Status') == 'Approved':
             messages.info(request, "This leave request is already approved.")
+            return redirect('leave_approvals')
+
+        if not can_act_on_request(request.user, leave_request):
+            messages.error(request, "This request is awaiting approval from someone else.")
             return redirect('leave_approvals')
 
         # Resolve next step based on HierarchyMode
@@ -919,11 +931,19 @@ class ApproveLeaveView(FeatureRequiredMixin, ManagerRequiredMixin, View):
 
 class RejectLeaveView(FeatureRequiredMixin, ManagerRequiredMixin, View):
     required_feature = 'leave_management'
-    def get(self, request, emp_id, leave_date):
+    def post(self, request, emp_id, leave_date):
         # Clean inputs
         emp_id = str(emp_id).strip()
         leave_date = str(leave_date).strip()
-        
+
+        leave_request = LeaveRequestsTable.get_item({'EmployeeID': emp_id, 'LeaveDate': leave_date})
+        if not leave_request:
+            messages.error(request, "Leave request not found.")
+            return redirect('leave_approvals')
+        if not can_act_on_request(request.user, leave_request):
+            messages.error(request, "This request is awaiting approval from someone else.")
+            return redirect('leave_approvals')
+
         LeaveRequestsTable.update_item(
             Key={'EmployeeID': emp_id, 'LeaveDate': leave_date},
             UpdateExpression="SET #s = :val, ProcessedBy = :pb, ProcessedAt = :d",

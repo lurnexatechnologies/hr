@@ -77,8 +77,11 @@ def update_sales_location_api(request):
     emp_id = getattr(user, 'employee_id', None) or getattr(user, 'email', str(user))
     org_id = getattr(user, 'org_id', 'default_org')
     employee_name = f"{getattr(user, 'first_name', '')} {getattr(user, 'last_name', '')}".strip() or getattr(user, 'email', str(user))
-    department = getattr(user, 'department', 'Sales')
-    
+    # The user object has no department; read it from the employee record (it used to default
+    # everyone to 'Sales', so all staff were tracked whenever Sales tracking was on)
+    emp_record = getattr(user, 'employee', None) or {}
+    department = emp_record.get('Department') or ''
+
     # Department live tracking check
     enabled_tracking_depts = set()
     if org_id:

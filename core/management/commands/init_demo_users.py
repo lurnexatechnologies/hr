@@ -1,12 +1,15 @@
 import bcrypt
 import uuid
-from django.core.management.base import BaseCommand
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
 from core.dynamodb_service import UsersTable, EmployeesTable
 
 class Command(BaseCommand):
     help = 'Initialize Demo Users for Lurnexa HR Admin'
 
     def handle(self, *args, **kwargs):
+        if not settings.DEBUG:
+            raise CommandError('Demo users share a well-known password; this command only runs with DEBUG=True.')
         self.stdout.write('Generating demo users...')
         
         users_to_create = [

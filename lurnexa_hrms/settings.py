@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -8,9 +9,16 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Load .env
 load_dotenv(BASE_DIR / '.env', override=True)
 
-SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-lurnexa-dev-key')
 DEBUG = os.getenv('DEBUG', 'False') == 'True'
-ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', '*').split(',')
+
+SECRET_KEY = os.getenv('SECRET_KEY', '').strip()
+if not SECRET_KEY:
+    if not DEBUG:
+        raise ImproperlyConfigured("SECRET_KEY must be set in the environment when DEBUG is off.")
+    SECRET_KEY = 'django-insecure-lurnexa-dev-key'
+
+_default_hosts = '*' if DEBUG else 'kyro-people.in,www.kyro-people.in'
+ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', _default_hosts).split(',') if h.strip()]
 
 if not DEBUG:
     SECURE_SSL_REDIRECT = True
@@ -35,7 +43,6 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'django.contrib.sitemaps',
-    'rest_framework',
     
     # Custom Apps
     'core.apps.CoreConfig',
@@ -64,6 +71,7 @@ MIDDLEWARE = [
     'auth_custom.middleware.SessionTimeoutMiddleware',
     'payroll.middleware.PayrollSecurityMiddleware',
     'core.middleware.MaxUploadSizeMiddleware',
+    'core.middleware.TenantIsolationErrorMiddleware',
 ]
 
 ROOT_URLCONF = 'lurnexa_hrms.urls'
@@ -98,8 +106,12 @@ DATABASES = {
 # Use signed cookies for sessions to avoid needing Django's default session DB table
 SESSION_ENGINE = 'django.contrib.sessions.backends.signed_cookies'
 
-# Set default session cookie age to 100 years (3,153,600,000 seconds) so session cookies persist when opening/closing app
+# The signed_cookies backend rejects any cookie signed longer ago than SESSION_COOKIE_AGE,
+# so this must be at least as long as the longest login we want. Web logins are cut to
+# 14 days (+ 1 hour idle timeout) at login time; mobile app logins last until the user
+# taps Log out (100 years).
 SESSION_COOKIE_AGE = 3153600000
+MOBILE_SESSION_AGE = SESSION_COOKIE_AGE
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -159,7 +171,7 @@ EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com')
 EMAIL_PORT = int(os.getenv('EMAIL_PORT', 587))
 EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True') == 'True'
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', 'kyropeople.hrms@gmail.com')
-EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', 'rpouozqmzszylvsg')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Kyro People HRMS <kyropeople.hrms@gmail.com>')
 
 # AWS S3 Settings for Document and Media Storage

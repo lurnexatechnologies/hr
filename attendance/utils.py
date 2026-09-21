@@ -71,7 +71,6 @@ def get_active_compoff_balance(employee, reference_date=None):
     FIFO (First In, First Out) consumption is applied for spent comp-offs
     (approved leave requests of type Compensatory Off).
     """
-    import datetime
     from boto3.dynamodb.conditions import Key
     from core.dynamodb_service import AttendanceTable, LeaveRequestsTable
 

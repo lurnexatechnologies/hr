@@ -36,10 +36,10 @@ class ClockInView(FeatureRequiredMixin, LoginRequiredMixin, View):
         shift = employee.get('Shift', 'Day Shift')
         
         # 1. Check if user is on leave today
-        all_leaves = LeaveRequestsTable.scan()
+        my_leaves = LeaveRequestsTable.query(KeyConditionExpression=Key('EmployeeID').eq(eid))
         on_leave = False
-        for l in all_leaves:
-            if l.get('EmployeeID') == eid and l.get('Status') == 'Approved':
+        for l in my_leaves:
+            if l.get('Status') == 'Approved':
                 try:
                     if l.get('LeaveDate') <= today <= l.get('EndDate'):
                         on_leave = True
@@ -217,10 +217,10 @@ class ClockOutView(FeatureRequiredMixin, LoginRequiredMixin, View):
             print(f"Error checking WFH on clock-out: {e}")
 
         # 1. Check if user is on leave today
-        all_leaves = LeaveRequestsTable.scan()
+        my_leaves = LeaveRequestsTable.query(KeyConditionExpression=Key('EmployeeID').eq(eid))
         on_leave = False
-        for l in all_leaves:
-            if l.get('EmployeeID') == eid and l.get('Status') == 'Approved':
+        for l in my_leaves:
+            if l.get('Status') == 'Approved':
                 try:
                     if l.get('LeaveDate') <= today <= l.get('EndDate'):
                         on_leave = True
@@ -285,6 +285,14 @@ class AttendanceHistoryView(FeatureRequiredMixin, LoginRequiredMixin, TemplateVi
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+
+        # Close any shift that already ended without a clock-out (cron fallback).
+        try:
+            from attendance.auto_clockout import maybe_run_auto_clock_out
+            maybe_run_auto_clock_out(self.request)
+        except Exception as e:
+            print(f"Error running auto clock-out: {e}")
+
         local_today = get_local_date()
         today = local_today.isoformat()
         records = AttendanceTable.query(
@@ -459,7 +467,6 @@ class ApplyWFHView(FeatureRequiredMixin, LoginRequiredMixin, View):
         org_id = getattr(request.user, 'org_id', None)
         user_role = getattr(request.user, 'role', '')
         if org_id:
-            from core.dynamodb_service import OrganizationsTable
             org = OrganizationsTable.get_item({'OrgID': org_id})
             if org and org.get('CustomRoles'):
                 custom_roles = org.get('CustomRoles', {})
@@ -557,6 +564,14 @@ class HRAttendanceView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+
+        # Close any shift that already ended without a clock-out (cron fallback).
+        try:
+            from attendance.auto_clockout import maybe_run_auto_clock_out
+            maybe_run_auto_clock_out(self.request)
+        except Exception as e:
+            print(f"Error running auto clock-out: {e}")
+
         today_obj = get_local_date()
         today_str = today_obj.isoformat()
         
@@ -576,11 +591,14 @@ class HRAttendanceView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
         # Office Timings for the modal
         timings = SettingsTable.get_item({'SettingKey': 'office_timings'})
         context['office_timings'] = timings or {
-            'StartTime': '09:00', 
+            'StartTime': '09:00',
             'EndTime': '18:00',
             'NightStartTime': '22:00',
             'NightEndTime': '06:00'
         }
+        from attendance.auto_clockout import get_grace_minutes, is_enabled
+        context['auto_clock_out_enabled'] = is_enabled(context['office_timings'])
+        context['auto_clock_out_grace'] = get_grace_minutes(context['office_timings'])
 
         # Geofencing Settings
         geofence = SettingsTable.get_item({'SettingKey': 'geofencing_settings'})
@@ -701,6 +719,7 @@ class HRAttendanceView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
                 status_data.update({
                     'clock_in': record.get('ClockIn'),
                     'clock_out': record.get('ClockOut') or '--:--',
+                    'auto_clock_out': bool(record.get('AutoClockOut')),
                     'hours': hours,
                     'status': 'Present'
                 })
@@ -769,13 +788,20 @@ class OfficeTimingSettingsView(FeatureRequiredMixin, HRRequiredMixin, View):
         end_time = request.POST.get('end_time')
         night_start_time = request.POST.get('night_start_time')
         night_end_time = request.POST.get('night_end_time')
-        
+        auto_clock_out = request.POST.get('auto_clock_out') == 'on'
+        try:
+            auto_clock_out_grace = max(0, int(request.POST.get('auto_clock_out_grace') or 30))
+        except ValueError:
+            auto_clock_out_grace = 30
+
         SettingsTable.put_item({
             'SettingKey': 'office_timings',
             'StartTime': start_time,
             'EndTime': end_time,
             'NightStartTime': night_start_time,
             'NightEndTime': night_end_time,
+            'AutoClockOutEnabled': auto_clock_out,
+            'AutoClockOutGrace': str(auto_clock_out_grace),
             'UpdatedAt': get_local_now().isoformat()
         })
         
@@ -986,7 +1012,6 @@ class ImportAttendanceView(FeatureRequiredMixin, HRRequiredMixin, View):
             return redirect('hr_attendance')
 
         try:
-            import csv
             decoded_file = csv_file.read().decode('utf-8').splitlines()
             reader = csv.DictReader(decoded_file)
             
@@ -1082,6 +1107,35 @@ from django.http import JsonResponse
 import json
 from core.dynamodb_service import OrganizationsTable
 
+def _device_api_key(request, data):
+    auth_header = request.headers.get('Authorization', '')
+    api_key = request.headers.get('X-API-Key')
+    if not api_key and auth_header:
+        api_key = auth_header.split(' ', 1)[1].strip() if auth_header.startswith(('Bearer ', 'Token ')) else auth_header.strip()
+    return api_key or (
+        request.GET.get('api_key') or request.GET.get('apiKey') or request.GET.get('token') or
+        data.get('api_key') or data.get('token') or data.get('apiKey')
+    )
+
+
+def find_device_org(api_key, device_id=None):
+    """Authenticate an attendance device. The API key is the credential; a device serial number
+    alone is only accepted for orgs that have not configured an API key (serials are not secret)."""
+    import hmac
+    all_orgs = OrganizationsTable.scan()
+    if api_key:
+        for org in all_orgs:
+            key = (org.get('BiometricAPIKey') or '').strip()
+            if key and hmac.compare_digest(key, str(api_key).strip()):
+                return org
+        return None
+    if device_id:
+        for org in all_orgs:
+            if (org.get('BiometricDeviceID') or '').strip() == str(device_id).strip() and not (org.get('BiometricAPIKey') or '').strip():
+                return org
+    return None
+
+
 @method_decorator(csrf_exempt, name='dispatch')
 class BiometricPunchAPIView(View):
     """
@@ -1126,20 +1180,7 @@ class BiometricPunchAPIView(View):
             )
 
             # 2. Find Organization by BiometricAPIKey or BiometricDeviceID
-            target_org = None
-            all_orgs = OrganizationsTable.scan()
-            
-            if api_key:
-                for org in all_orgs:
-                    if org.get('BiometricAPIKey') and org.get('BiometricAPIKey').strip() == str(api_key).strip():
-                        target_org = org
-                        break
-
-            if not target_org and device_id:
-                for org in all_orgs:
-                    if org.get('BiometricDeviceID') and org.get('BiometricDeviceID').strip() == str(device_id).strip():
-                        target_org = org
-                        break
+            target_org = find_device_org(api_key, device_id)
 
             if not target_org:
                 return JsonResponse({
@@ -1241,6 +1282,7 @@ class BiometricPunchAPIView(View):
                         att_record['ClockOut'] = time_str
 
                 att_record['Status'] = 'Present'
+                att_record['OrgID'] = org_id  # no logged-in user here, so tag the org explicitly
                 att_record['Source'] = 'Biometric'
                 att_record['LastBiometricDeviceID'] = device_id or 'API'
 
@@ -1380,10 +1422,6 @@ class ShiftSwapView(FeatureRequiredMixin, LoginRequiredMixin, View):
         return redirect('shift_swap')
 
 
-from django.views.decorators.csrf import csrf_exempt
-from django.utils.decorators import method_decorator
-from django.http import JsonResponse
-import json
 
 @method_decorator(csrf_exempt, name='dispatch')
 class SupermarketPOSPunchAPIView(View):
@@ -1403,15 +1441,22 @@ class SupermarketPOSPunchAPIView(View):
             action = (str(data.get('action') or data.get('punch_type') or 'CLOCK_IN')).upper()
             org_id = data.get('org_id')
 
+            # POS terminals must authenticate with the organization's device API key
+            target_org = find_device_org(_device_api_key(request, data)) if _device_api_key(request, data) else None
+            if not target_org:
+                return JsonResponse({"status": "error", "message": "Authentication failed. A valid API key is required."}, status=401)
+            org_id = target_org.get('OrgID')
+
             if not cashier_id:
                 return JsonResponse({"status": "error", "message": "Missing cashier_employee_id or barcode_id"}, status=400)
 
-            # Match employee
-            from core.dynamodb_service import EmployeesTable, AttendanceTable
+            # Match employee (only within the authenticated organization)
             employee = EmployeesTable.get_item({'EmployeeID': cashier_id})
+            if employee and employee.get('OrgID') != org_id:
+                employee = None
             if not employee:
-                all_emps = EmployeesTable.scan()
-                employee = next((e for e in all_emps if e.get('EmployeeID') == cashier_id or e.get('CustomFields', {}).get('cashier_till_id') == till_id), None)
+                org_emps = [e for e in EmployeesTable.scan() if e.get('OrgID') == org_id]
+                employee = next((e for e in org_emps if e.get('EmployeeID') == cashier_id or (e.get('CustomFields') or {}).get('cashier_till_id') == till_id), None)
 
             if not employee:
                 return JsonResponse({"status": "error", "message": f"Cashier with ID/Till '{cashier_id}' not found."}, status=404)

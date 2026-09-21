@@ -273,8 +273,8 @@
                         <p class="mb-1 text-muted small">{{ l.LeaveDate }} <i class="fa-solid fa-arrow-right mx-1 opacity-50"></i> {{ l.EndDate }}</p>
                         <p class="mb-2 text-muted small fst-italic">{{ l.Reason|truncatewords:12 }}</p>
                         <div class="d-flex gap-2">
-                            <a href="{% url 'approve_leave' l.EmployeeID l.LeaveDate %}" class="btn btn-sm btn-success px-3 rounded-pill shadow-sm"><i class="fa-solid fa-check me-1"></i> Approve</a>
-                            <a href="{% url 'reject_leave' l.EmployeeID l.LeaveDate %}" class="btn btn-sm btn-outline-danger px-3 rounded-pill shadow-sm"><i class="fa-solid fa-xmark me-1"></i> Reject</a>
+                            <a href="{% url 'approve_leave' l.EmployeeID l.LeaveDate %}" data-post class="btn btn-sm btn-success px-3 rounded-pill shadow-sm"><i class="fa-solid fa-check me-1"></i> Approve</a>
+                            <a href="{% url 'reject_leave' l.EmployeeID l.LeaveDate %}" data-post class="btn btn-sm btn-outline-danger px-3 rounded-pill shadow-sm"><i class="fa-solid fa-xmark me-1"></i> Reject</a>
                         </div>
                     </div>
                     {% empty %}
@@ -316,8 +316,8 @@
                         <p class="mb-1 text-muted small"><strong>{{ e.Category }}</strong> — {{ e.Description|truncatewords:10 }}</p>
                         <small class="text-muted">Filed on {{ e.Date }}</small>
                         <div class="d-flex gap-2 mt-2">
-                            <a href="{% url 'approve_expense' e.EmployeeID e.RequestID %}" class="btn btn-sm btn-success px-3 rounded-pill shadow-sm"><i class="fa-solid fa-check me-1"></i> Approve</a>
-                            <a href="{% url 'reject_expense' e.EmployeeID e.RequestID %}" class="btn btn-sm btn-outline-danger px-3 rounded-pill shadow-sm"><i class="fa-solid fa-xmark me-1"></i> Reject</a>
+                            <a href="{% url 'approve_expense' e.EmployeeID e.RequestID %}" data-post class="btn btn-sm btn-success px-3 rounded-pill shadow-sm"><i class="fa-solid fa-check me-1"></i> Approve</a>
+                            <a href="{% url 'reject_expense' e.EmployeeID e.RequestID %}" data-post class="btn btn-sm btn-outline-danger px-3 rounded-pill shadow-sm"><i class="fa-solid fa-xmark me-1"></i> Reject</a>
                         </div>
                     </div>
                     {% empty %}
@@ -358,8 +358,8 @@
                         </div>
                         <p class="mb-2 text-muted small fst-italic">{{ w.Reason|truncatewords:10 }}</p>
                         <div class="d-flex gap-2">
-                            <a href="{% url 'approve_wfh' w.EmployeeID w.RequestID %}" class="btn btn-sm btn-success px-3 rounded-pill shadow-sm"><i class="fa-solid fa-check me-1"></i> Approve</a>
-                            <a href="{% url 'reject_wfh' w.EmployeeID w.RequestID %}" class="btn btn-sm btn-outline-danger px-3 rounded-pill shadow-sm"><i class="fa-solid fa-xmark me-1"></i> Reject</a>
+                            <a href="{% url 'approve_wfh' w.EmployeeID w.RequestID %}" data-post class="btn btn-sm btn-success px-3 rounded-pill shadow-sm"><i class="fa-solid fa-check me-1"></i> Approve</a>
+                            <a href="{% url 'reject_wfh' w.EmployeeID w.RequestID %}" data-post class="btn btn-sm btn-outline-danger px-3 rounded-pill shadow-sm"><i class="fa-solid fa-xmark me-1"></i> Reject</a>
                         </div>
                     </div>
                     {% empty %}

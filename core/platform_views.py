@@ -196,7 +196,6 @@ class PlatformCreateOrgView(RoleRequiredMixin, View):
         return render(request, 'platform/org_form.html', context)
 
     def post(self, request):
-        import uuid
         org_id = request.POST.get('org_id', '').strip()
         name = request.POST.get('name', '').strip()
         plan = request.POST.get('plan', 'basic')
@@ -387,7 +386,6 @@ class PlatformEditOrgView(RoleRequiredMixin, View):
         return render(request, 'platform/org_form.html', context)
 
     def post(self, request, org_id):
-        import uuid
         name = request.POST.get('name', '').strip()
         plan = request.POST.get('plan', 'basic')
         status = request.POST.get('status', 'active')
@@ -566,14 +564,11 @@ class PlatformCreateOrgAdminView(RoleRequiredMixin, View):
             messages.error(request, "Email, Password, and First Name are required.")
             return self.get(request, org_id)
 
-        try:
-            # Check if user already exists
-            existing_user = UsersTable.get_item({'UserID': email})
-            if existing_user:
-                messages.error(request, f"User with email '{email}' already exists.")
-                return self.get(request, org_id)
-        except Exception:
-            pass
+        # Emails are login names, so they must be unique across every organization
+        from core.utils import email_in_use
+        if email_in_use(email):
+            messages.error(request, f"User with email '{email}' already exists.")
+            return self.get(request, org_id)
 
         # Hash password using bcrypt exactly like onboarding and employee creation views
         hashed_pw = bcrypt.hashpw(password.encode('utf-8')[:72], bcrypt.gensalt()).decode('utf-8')
@@ -586,7 +581,12 @@ class PlatformCreateOrgAdminView(RoleRequiredMixin, View):
             org_emps_count = 0
             
         role_code = 'SA' if role == 'Super admin' else 'HR'
-        emp_id = f"{org_id.upper()}-{role_code}-{org_emps_count + 1:03d}"
+        seq = org_emps_count + 1
+        emp_id = f"{org_id.upper()}-{role_code}-{seq:03d}"
+        # The count can repeat after deletions; never reuse an ID that is already taken
+        while EmployeesTable.get_item_unscoped({'EmployeeID': emp_id}):
+            seq += 1
+            emp_id = f"{org_id.upper()}-{role_code}-{seq:03d}"
 
         user_item = {
             'UserID': email,
@@ -683,7 +683,6 @@ class PlatformRenewOrgView(RoleRequiredMixin, View):
     allowed_roles = ['Platform Admin']
 
     def post(self, request, org_id):
-        import uuid
         plan = request.POST.get('renew_plan', 'basic').lower()
         plan_rate = request.POST.get('renew_plan_rate', '50').strip()
         billing_seats = request.POST.get('renew_billing_seats', '25').strip()
@@ -843,7 +842,6 @@ class PlatformOrgWorkflowsView(RoleRequiredMixin, View):
             messages.error(request, "Platform Admins are only authorized to view workflows, not change them.")
             return redirect('platform_org_workflows', org_id=org_id)
 
-        import uuid
         action = request.POST.get('action')
         try:
             org = OrganizationsTable.get_item({'OrgID': org_id})
@@ -971,11 +969,15 @@ class PlatformResetDatabaseView(RoleRequiredMixin, View):
             AssetsTable, OKRsTable, AssetRequestsTable, AppraisalCyclesTable,
             AppraisalsTable, DeviceTokensTable, DepartmentsTable
         )
-        import uuid
-        import bcrypt
 
-        current_user_email = getattr(request.user, 'email', 'kyropeople@gmail.com')
-        current_user_id = getattr(request.user, 'id', str(uuid.uuid4()))
+        # Keep the signed-in admin's own records (including their password) across the wipe
+        current_user_id = getattr(request.user, 'id', None)
+        current_emp_id = getattr(request.user, 'employee_id', None)
+        preserved_user = UsersTable._get_table().get_item(Key={'UserID': current_user_id}).get('Item') if current_user_id else None
+        preserved_employee = EmployeesTable._get_table().get_item(Key={'EmployeeID': current_emp_id}).get('Item') if current_emp_id else None
+        if not preserved_user:
+            messages.error(request, "Could not load your account, so the database was not reset.")
+            return redirect('platform_dashboard')
 
         tables_and_keys = [
             (OrganizationsTable, ['OrgID']),
@@ -1022,31 +1024,10 @@ class PlatformResetDatabaseView(RoleRequiredMixin, View):
                 except Exception as tbl_err:
                     print(f"Error resetting table {tbl.table_name}: {tbl_err}")
 
-            # Re-seed Platform Admin User so current admin remains active
-            plat_user_id = current_user_id or str(uuid.uuid4())
-            plat_emp_id = 'LXP-PLAT-001'
-            plat_pw_hash = bcrypt.hashpw('Password@123'.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-
-            user_item = {
-                'UserID': plat_user_id,
-                'Email': current_user_email or 'kyropeople@gmail.com',
-                'Role': 'Platform Admin',
-                'PasswordHash': plat_pw_hash,
-                'EmployeeID': plat_emp_id,
-                'IsActive': True
-            }
-            UsersTable._get_table().put_item(Item=user_item)
-
-            employee_item = {
-                'EmployeeID': plat_emp_id,
-                'UserID': plat_user_id,
-                'Email': current_user_email or 'kyropeople@gmail.com',
-                'FirstName': 'Kyro',
-                'LastName': 'People',
-                'Department': 'Administration',
-                'Designation': 'Platform Admin'
-            }
-            EmployeesTable._get_table().put_item(Item=employee_item)
+            # Restore the signed-in Platform Admin so they keep access
+            UsersTable._get_table().put_item(Item=preserved_user)
+            if preserved_employee:
+                EmployeesTable._get_table().put_item(Item=preserved_employee)
 
             messages.success(request, f"Database reset completed successfully! Cleared {total_deleted} items across all tables. Platform Admin account preserved.")
         except Exception as e:

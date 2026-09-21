@@ -74,12 +74,6 @@ def get_ticket_categories_for_industry(industry_type):
     univ_cats = INDUSTRY_TICKET_CATEGORIES['UNIVERSAL']
     return ind_cats + univ_cats
 
-def get_ticket_categories_for_industry(industry_type):
-    """Retrieve dynamic ticket categories combining industry presets + universal categories."""
-    ind_cats = INDUSTRY_TICKET_CATEGORIES.get(industry_type, [])
-    univ_cats = INDUSTRY_TICKET_CATEGORIES['UNIVERSAL']
-    return ind_cats + univ_cats
-
 
 class TicketListView(LoginRequiredMixin, View):
     def get(self, request):
