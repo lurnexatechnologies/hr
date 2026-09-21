@@ -18,7 +18,8 @@ app/src/main/res/
   mipmap-<density>/ic_launcher_foreground.png   adaptive foreground, transparent
   mipmap-<density>/ic_launcher.png              legacy square icon (Android 7.1-)
   mipmap-<density>/ic_launcher_round.png        legacy round icon (Android 7.1-)
-  drawable/splash.png                           splash art (reference copy)
+  drawable/splash.xml                           splash layer-list (centred, not stretched)
+  drawable-xxxhdpi/splash_logo.png              splash logo bitmap
 ```
 
 Densities are `mdpi, hdpi, xhdpi, xxhdpi, xxxhdpi`. Launcher icons are

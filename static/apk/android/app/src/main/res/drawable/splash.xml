@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Launch splash, used as the window background by AppTheme.NoActionBarLaunch.
+
+  A window background is stretched to fill the screen, so a bare PNG here gets
+  distorted on every aspect ratio. This layer-list paints a flat colour and
+  centres the logo at its intrinsic size instead, which is correct on any screen
+  and removes the need for per-orientation, per-density splash bitmaps.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@android:color/white" />
+    <item>
+        <bitmap
+            android:src="@drawable/splash_logo"
+            android:gravity="center" />
+    </item>
+</layer-list>
