@@ -2,7 +2,7 @@ import time
 
 import bcrypt
 from boto3.dynamodb.conditions import Key
-from django.test import TestCase, Client
+from django.test import TestCase, Client, modify_settings
 
 from core.dynamodb_service import UsersTable, PasswordResetTokensTable
 from core.utils import generate_temp_password, get_local_now
@@ -11,6 +11,11 @@ PLATFORM_EMAIL = 'lurnexasolution@gmail.com'
 STRONG_RULE = r'^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*#?&])[A-Za-z\d@$!%*#?&]{8,}$'
 
 
+# The policy-acknowledgment gate is not under test here. Without this, a freshly
+# created test user inherits org 'lurnexa', which has approved policies they have
+# not acknowledged, so the middleware returns the acknowledgment page (200) for
+# every request and the real view never runs.
+@modify_settings(MIDDLEWARE={'remove': 'auth_custom.middleware.PolicyAcknowledgmentMiddleware'})
 class AuthSecurityTests(TestCase):
     """Regression tests for the login backdoor, session revocation and CSRF-safe actions."""
 

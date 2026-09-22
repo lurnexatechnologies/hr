@@ -9,7 +9,7 @@ import uuid
 
 import bcrypt
 from boto3.dynamodb.conditions import Key
-from django.test import TestCase, Client
+from django.test import TestCase, Client, modify_settings
 
 from core.dynamodb_service import (UsersTable, EmployeesTable, OrganizationsTable, ReportingHierarchyTable,
                                    LeaveRequestsTable, ExpensesTable, PayslipsTable, AttendanceTable, SettingsTable)
@@ -25,6 +25,11 @@ def next_weekday(days_ahead):
     return d
 
 
+# The policy-acknowledgment gate is not under test here. Without this, a freshly
+# created test user inherits org 'lurnexa', which has approved policies they have
+# not acknowledged, so the middleware returns the acknowledgment page (200) for
+# every request and the real view never runs.
+@modify_settings(MIDDLEWARE={'remove': 'auth_custom.middleware.PolicyAcknowledgmentMiddleware'})
 class WorkflowSecurityTests(TestCase):
     def setUp(self):
         self.created = []

@@ -2,7 +2,7 @@ import datetime
 from decimal import Decimal
 from importlib import import_module
 from django.conf import settings
-from django.test import TestCase, Client
+from django.test import TestCase, Client, modify_settings
 from django.contrib.messages import get_messages
 from core.dynamodb_service import (
     UsersTable, EmployeesTable, LeaveRequestsTable, ResignationsTable, HolidaysTable,
@@ -33,6 +33,11 @@ AFTER_HOLIDAY_D = _weekday_after(21)
 SATURDAY_D = _saturday_after(3)
 
 
+# The policy-acknowledgment gate is not under test here. Without this, a freshly
+# created test user inherits org 'lurnexa', which has approved policies they have
+# not acknowledged, so the middleware returns the acknowledgment page (200) for
+# every request and the real view never runs.
+@modify_settings(MIDDLEWARE={'remove': 'auth_custom.middleware.PolicyAcknowledgmentMiddleware'})
 class BusinessLogicTestSuite(TestCase):
     def setUp(self):
         super().setUp()
@@ -1024,6 +1029,11 @@ class BusinessLogicTestSuite(TestCase):
         self.assertFalse(user_final.get('IsActive'))
 
 
+# The policy-acknowledgment gate is not under test here. Without this, a freshly
+# created test user inherits org 'lurnexa', which has approved policies they have
+# not acknowledged, so the middleware returns the acknowledgment page (200) for
+# every request and the real view never runs.
+@modify_settings(MIDDLEWARE={'remove': 'auth_custom.middleware.PolicyAcknowledgmentMiddleware'})
 class TenantIsolationTestSuite(TestCase):
     def setUp(self):
         super().setUp()
