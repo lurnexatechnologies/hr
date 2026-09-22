@@ -439,6 +439,11 @@ def get_initial_leave_balance(employee, leave_type):
         
         if effective_date.year < today.year:
             return limit
+        elif effective_date.year > today.year:
+            # Joining in a future year. The proration below counts months remaining
+            # in the joining year, which for a January start returns the full limit,
+            # so a not-yet-joined employee would show a complete balance.
+            return 0.0
         else:
             months_count = 12 - effective_date.month + 1
             prorated = (limit * months_count) / 12.0
