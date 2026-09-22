@@ -41,7 +41,7 @@ class ClockInView(FeatureRequiredMixin, LoginRequiredMixin, View):
         for l in my_leaves:
             if l.get('Status') == 'Approved':
                 try:
-                    if l.get('LeaveDate') <= today <= l.get('EndDate'):
+                    if l.get('LeaveDate') and l.get('LeaveDate') <= today <= (l.get('EndDate') or l.get('LeaveDate')):  # EndDate may be absent on single-day/legacy rows
                         on_leave = True
                         break
                 except:
@@ -222,7 +222,7 @@ class ClockOutView(FeatureRequiredMixin, LoginRequiredMixin, View):
         for l in my_leaves:
             if l.get('Status') == 'Approved':
                 try:
-                    if l.get('LeaveDate') <= today <= l.get('EndDate'):
+                    if l.get('LeaveDate') and l.get('LeaveDate') <= today <= (l.get('EndDate') or l.get('LeaveDate')):  # EndDate may be absent on single-day/legacy rows
                         on_leave = True
                         break
                 except:
@@ -346,7 +346,7 @@ class AttendanceHistoryView(FeatureRequiredMixin, LoginRequiredMixin, TemplateVi
         for l in all_leaves:
             if l.get('EmployeeID') == self.request.user.employee_id and l.get('Status') == 'Approved':
                 try:
-                    if l.get('LeaveDate') <= today <= l.get('EndDate'):
+                    if l.get('LeaveDate') and l.get('LeaveDate') <= today <= (l.get('EndDate') or l.get('LeaveDate')):  # EndDate may be absent on single-day/legacy rows
                         on_leave = True
                         break
                 except:
