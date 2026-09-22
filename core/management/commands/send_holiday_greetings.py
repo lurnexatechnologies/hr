@@ -12,26 +12,37 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         today = get_local_date().isoformat()
         
-        # 1. Fetch all holidays
+        # 1. Fetch all holidays. Management commands run without a request, so
+        # TableService applies no tenant filter - these scans span every
+        # organization and must be grouped by org before anything is sent.
         holidays = HolidaysTable.scan()
-        today_holiday = next((h for h in holidays if h.get('HolidayDate') == today), None)
-        
-        if not today_holiday:
+        todays_holidays = [h for h in holidays if h.get('HolidayDate') == today]
+
+        if not todays_holidays:
             self.stdout.write(self.style.SUCCESS(f"No holiday scheduled for today ({today})."))
             return
 
-        holiday_name = today_holiday.get('Name', 'Holiday')
-        self.stdout.write(self.style.NOTICE(f"Today is {holiday_name}! Sending greetings..."))
-
-        # 2. Fetch all active employees
+        # 2. Fetch all active employees, bucketed by organization
         employees = EmployeesTable.scan()
         active_employees = [e for e in employees if e.get('OnboardingStatus') == 'Approved' and e.get('IsActive', True) != False]
+        by_org = {}
+        for e in active_employees:
+            by_org.setdefault(e.get('OrgID'), []).append(e)
 
-        # 3. Send emails
+        # 3. Send emails, one org's holiday only to that org's employees
         success_count = 0
         error_count = 0
 
-        for emp in active_employees:
+        recipients = []
+        for holiday in todays_holidays:
+            h_org = holiday.get('OrgID')
+            h_name = holiday.get('Name', 'Holiday')
+            org_staff = by_org.get(h_org, [])
+            self.stdout.write(self.style.NOTICE(
+                f"Today is {h_name} for org={h_org}! Greeting {len(org_staff)} employees..."))
+            recipients.extend((emp, h_name) for emp in org_staff)
+
+        for emp, holiday_name in recipients:
             recipient = emp.get('Email')
             if not recipient:
                 continue

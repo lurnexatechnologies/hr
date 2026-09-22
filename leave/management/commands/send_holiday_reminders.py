@@ -21,14 +21,23 @@ class Command(BaseCommand):
             return
 
         all_employees = EmployeesTable.scan()
-        
+
+        # Management commands run without a request, so TableService applies no
+        # tenant filter and the scans above span every organization. Group the
+        # recipients by org so one tenant's holiday is never announced to another.
+        by_org = {}
+        for emp in all_employees:
+            by_org.setdefault(emp.get('OrgID'), []).append(emp)
+
         for holiday in tomorrow_holidays:
             h_name = holiday.get('Name', 'Holiday')
             h_type = holiday.get('Type', 'National')
-            
-            self.stdout.write(f"Found Holiday: {h_name}. Sending reminders to {len(all_employees)} employees...")
-            
-            for emp in all_employees:
+            h_org = holiday.get('OrgID')
+            recipients = by_org.get(h_org, [])
+
+            self.stdout.write(f"Found Holiday: {h_name} (org={h_org}). Sending reminders to {len(recipients)} employees...")
+
+            for emp in recipients:
                 emp_id = emp.get('EmployeeID')
                 if not emp_id:
                     continue
