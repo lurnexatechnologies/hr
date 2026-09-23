@@ -349,7 +349,13 @@ class ExpenseApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateV
                 elif user_role == 'Super admin':
                     pending.append(exp)
                 elif user_role == 'Manager':
-                    if app_id == user_emp_id or f"Pending {user_role}" in st or st == 'Pending Manager Approval':
+                    # Any manager used to match on the status text alone, so every
+                    # manager in the org saw every employee's claim - amounts,
+                    # descriptions and receipts included - even outside their own
+                    # reporting line. Approval was already restricted by
+                    # can_act_on_request; the list now uses the same rule so what a
+                    # manager can see matches what they can act on.
+                    if can_act_on_request(self.request.user, exp):
                         pending.append(exp)
             else:
                 processed.append(exp)
