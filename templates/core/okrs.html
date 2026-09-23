@@ -144,7 +144,7 @@
                     <div class="col-md-6 col-lg-4">
                         <div class="card h-100 border border-light shadow-sm p-4 hover-shadow" style="border-radius: 20px; transition: all 0.3s ease;">
                             <div class="d-flex justify-content-between align-items-start mb-3">
-                                <span class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-10 rounded-pill px-3 py-1 fw-bold"><i class="fa-regular fa-calendar me-1"></i>Due: {{ okr.DueDate|default:okr.Quarter }}</span>
+                                <span class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-10 rounded-pill px-3 py-1 fw-bold"><i class="fa-regular fa-calendar me-1"></i>Due: {% firstof okr.DueDate okr.Quarter '-' %}</span>
                                 {% if okr.Status == 'Completed' %}
                                     <span class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-10 rounded-pill px-3 py-1 fw-bold"><i class="fa-solid fa-check me-1"></i> Completed</span>
                                 {% else %}
@@ -295,7 +295,7 @@
                                     <div class="fw-bold">{{ okr.GoalName }}</div>
                                     <div class="text-muted small text-truncate" style="max-width: 250px;">{{ okr.Description }}</div>
                                 </td>
-                                <td><span class="badge bg-secondary bg-opacity-10 text-secondary border border-secondary border-opacity-10 rounded-pill px-3 py-1 fw-bold">Due: {{ okr.DueDate|default:okr.Quarter }}</span></td>
+                                <td><span class="badge bg-secondary bg-opacity-10 text-secondary border border-secondary border-opacity-10 rounded-pill px-3 py-1 fw-bold">Due: {% firstof okr.DueDate okr.Quarter '-' %}</span></td>
                                 <td style="min-width: 180px;">
                                     <div class="d-flex justify-content-between text-muted small fw-semibold mb-1">
                                         <span>
