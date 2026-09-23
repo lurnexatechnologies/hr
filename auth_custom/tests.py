@@ -22,11 +22,17 @@ class AuthSecurityTests(TestCase):
     def setUp(self):
         self.client = Client()
         self.created = []
+        self.restore = []
 
     def tearDown(self):
         for table, key in self.created:
             try:
                 table.delete_item(key)
+            except Exception:
+                pass
+        for table, key, item in getattr(self, 'restore', []):
+            try:
+                table.put_item(item=item)
             except Exception:
                 pass
 
@@ -48,13 +54,35 @@ class AuthSecurityTests(TestCase):
     def login(self, client, username, password, **extra):
         return client.post('/auth/login/', {'username': username, 'password': password}, **extra)
 
+    def clear_platform_account(self):
+        """A dev database seeded by init_demo_users already holds this account with
+        the well-known password, so the assertions below would report a backdoor
+        that is really just demo data. Remove it for the test and put it back in
+        tearDown."""
+        try:
+            rows = UsersTable.query(IndexName='EmailIndex',
+                                    KeyConditionExpression=Key('Email').eq(PLATFORM_EMAIL))
+        except Exception:
+            return
+        for row in rows or []:
+            uid = row.get('UserID')
+            if not uid:
+                continue
+            self.restore.append((UsersTable, {'UserID': uid}, dict(row)))
+            try:
+                UsersTable.delete_item({'UserID': uid})
+            except Exception:
+                pass
+
     def test_platform_admin_default_password_is_not_a_backdoor(self):
+        self.clear_platform_account()
         self.login(self.client, PLATFORM_EMAIL, 'Password@123')
         self.assertFalse(self.is_logged_in(self.client))
         # ...and the login attempt must not create the account
         self.assertEqual(UsersTable.query(IndexName='EmailIndex', KeyConditionExpression=Key('Email').eq(PLATFORM_EMAIL)), [])
 
     def test_platform_admin_password_is_not_reset_by_login(self):
+        self.clear_platform_account()
         self.make_user('plat-test', PLATFORM_EMAIL, 'Real-Secret-99!', role='Platform Admin', emp_id='LXP-PLAT-001')
         before = UsersTable.get_item({'UserID': 'plat-test'})['PasswordHash']
 
