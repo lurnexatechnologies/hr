@@ -5,6 +5,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# Tables already warned about unscoped access, so the log is not flooded.
+_UNSCOPED_SCAN_WARNED = set()
+
 def get_dynamodb_resource():
     """
     Always returns a fresh DynamoDB resource using current settings.
@@ -123,10 +126,14 @@ class TableService:
     def get_item_unscoped(self, key):
         """Raw lookup that ignores tenant filtering. Use for global uniqueness checks
         (e.g. is this EmployeeID taken in *any* org?), never to show data to a user."""
+        if not key or any(v is None or v == '' for v in key.values()):
+            return None
         res = self._execute_with_retry(lambda: self._get_table().get_item(Key=key))
         return res.get('Item') if isinstance(res, dict) else None
 
     def get_item(self, key):
+        if not key or any(v is None or v == '' for v in key.values()):
+            return None
         res = self._execute_with_retry(lambda: self._get_table().get_item(Key=key))
         item = res.get('Item') if isinstance(res, dict) else None
         if item and self.table_name not in ['Lurnexa_Users', 'Lurnexa_Organizations', 'Lurnexa_Subscriptions']:
@@ -151,6 +158,8 @@ class TableService:
         return item
 
     def delete_item(self, key):
+        if not key or any(v is None or v == '' for v in key.values()):
+            return None
         if self.table_name not in ['Lurnexa_Users', 'Lurnexa_Organizations', 'Lurnexa_Subscriptions']:
             item = self.get_item(key)
             if item is None:
@@ -185,6 +194,19 @@ class TableService:
                     org_id = getattr(request.user, 'org_id', None)
         except Exception:
             pass
+
+        if not org_id:
+            # No request context (management command, cron job, shell). Nothing is
+            # filtered here, so the caller sees every tenant's rows. That is how the
+            # holiday cron once emailed all organizations about one org's holiday.
+            # Warn once per table so the next such caller is visible instead of silent.
+            if self.table_name not in _UNSCOPED_SCAN_WARNED:
+                _UNSCOPED_SCAN_WARNED.add(self.table_name)
+                logger.warning(
+                    "Unscoped access to %s: no request context, so no OrgID filter was "
+                    "applied and this spans every tenant. Use scan_for_org(table, org_id) "
+                    "if this runs outside a request.", self.table_name)
+            return kwargs
 
         if org_id:
             from boto3.dynamodb.conditions import Attr
@@ -705,3 +727,37 @@ def initialize_dynamodb_tables():
                 print(f"Table {table_def['TableName']} already exists.")
             else:
                 raise e
+
+
+def scan_for_org(table, org_id, **kwargs):
+    """Scan `table` restricted to one organization.
+
+    TableService._apply_tenant_isolation takes the OrgID from the *current request*.
+    Management commands, cron jobs and scripts run without a request, so a plain
+    table.scan() there returns every tenant's rows - which is how holiday
+    reminders once emailed every organization about one org's holiday.
+
+    Use this anywhere there is no request context. Passing a falsy org_id is a
+    programming error and raises rather than silently scanning everything.
+    """
+    if not org_id:
+        raise ValueError(
+            "scan_for_org requires an org_id; without one the scan would span every tenant"
+        )
+    from boto3.dynamodb.conditions import Attr
+    org_filter = Attr('OrgID').eq(org_id)
+    existing = kwargs.get('FilterExpression')
+    if existing is None:
+        kwargs['FilterExpression'] = org_filter
+    elif isinstance(existing, str):
+        kwargs['FilterExpression'] = f"({existing}) AND OrgID = :scan_for_org_id"
+        kwargs.setdefault('ExpressionAttributeValues', {})[':scan_for_org_id'] = org_id
+    else:
+        kwargs['FilterExpression'] = existing & org_filter
+    return table.scan(**kwargs)
+
+
+def iter_org_ids():
+    """Every organization id, for commands that must fan out tenant by tenant."""
+    return [o.get('OrgID') for o in OrganizationsTable.scan() if o.get('OrgID')]
+
