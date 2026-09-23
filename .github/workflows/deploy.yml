@@ -34,4 +34,24 @@ jobs:
             rm -f staticfiles/apk/decode_icons.py* staticfiles/favicon.ico* staticfiles/img/namelesslogolurnexa*
             ./venv/bin/python manage.py collectstatic --noinput
             ./venv/bin/python fix_prod_db.py
+            # nginx ships a bare `location = /favicon.ico { ... }` with no root,
+            # alias or proxy_pass, so nginx answers that path itself with 404 and the
+            # request never reaches Django's serve_favicon view. Dropping the block
+            # lets it fall through to `location /` and be served correctly.
+            # Idempotent, and the config is validated before anything is reloaded:
+            # if nginx -t fails the backup is restored and no reload happens, so a
+            # bad edit can never take the site down.
+            for conf in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do
+              [ -f "$conf" ] || continue
+              grep -qE '^[[:space:]]*location[[:space:]]*=[[:space:]]*/favicon\.ico' "$conf" || continue
+              echo "Removing the 404-ing favicon block from $conf"
+              sudo cp "$conf" "$conf.bak.favicon"
+              sudo sed -i -E '/^[[:space:]]*location[[:space:]]*=[[:space:]]*\/favicon\.ico/d' "$conf"
+              if sudo nginx -t; then
+                sudo systemctl reload nginx && echo "nginx reloaded; /favicon.ico now reaches Django"
+              else
+                echo "nginx config test failed - restoring and leaving nginx untouched"
+                sudo cp "$conf.bak.favicon" "$conf"
+              fi
+            done
             sudo systemctl restart gunicorn
