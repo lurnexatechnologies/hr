@@ -30,9 +30,23 @@ def next_weekday(days_ahead):
 # not acknowledged, so the middleware returns the acknowledgment page (200) for
 # every request and the real view never runs.
 @modify_settings(MIDDLEWARE={'remove': 'auth_custom.middleware.PolicyAcknowledgmentMiddleware'})
+def _invalidate_org_cache():
+    try:
+        from auth_custom.middleware import invalidate_org_cache
+        invalidate_org_cache()
+    except Exception:
+        pass
+
+
 class WorkflowSecurityTests(TestCase):
     def setUp(self):
         self.created = []
+        # The org is rewritten fresh below, but auth_custom.middleware memoises orgs,
+        # so without dropping that cache a test inherits the previous one's org -
+        # notably PayrollManagerUserID, set by the designated-manager test and never
+        # cleared. That made the vault-lockout test pass or fail depending on cache
+        # timing rather than on the behaviour it asserts.
+        _invalidate_org_cache()
         OrganizationsTable.put_item({
             'OrgID': ORG, 'Name': 'Test Org', 'Plan': 'professional', 'Status': 'active',
             'LeavePolicies': {'Permanent': {'SL_Limit': 12, 'CL_Limit': 12, 'PL_Limit': 12,
@@ -51,6 +65,7 @@ class WorkflowSecurityTests(TestCase):
         self.created.append((ReportingHierarchyTable, {'ManagerID': 'T-M1', 'EmployeeID': 'T-E1'}))
 
     def tearDown(self):
+        _invalidate_org_cache()
         for table, key in self.created:
             try:
                 table._get_table().delete_item(Key=key)
