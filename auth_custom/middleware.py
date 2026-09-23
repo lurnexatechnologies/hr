@@ -84,13 +84,27 @@ def get_user_permissions(user_data, org):
     # 4. Check if this specific user is marked as designated Payroll/PF/Historical Payroll Officer on the organization
     user_id = user_data.get('UserID')
     if org:
+        # An org that designates an officer restricts the permission to them. An org
+        # that designates nobody falls back to its HR admins - the same rule
+        # payroll.views.has_payroll_access() states ("Orgs that never designated one
+        # fall back to their admins"). Without the fallback the two gates disagreed:
+        # has_payroll_access() let an HR admin into Payroll Management while this
+        # function stripped the permission, so every permission-checked screen under
+        # it returned 403 and PF details were uneditable by anyone in such an org.
+        # Super admin is deliberately excluded unless designated - see below.
+        ADMIN_FALLBACK_ROLES = ['HR ADMIN', 'HR']
+
         if org.get('PayrollManagerUserID') == user_id:
+            effective_permissions.add('payroll_access')
+        elif not org.get('PayrollManagerUserID') and role_upper in ADMIN_FALLBACK_ROLES:
             effective_permissions.add('payroll_access')
         else:
             if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
                 effective_permissions.discard('payroll_access')
 
         if org.get('PFManagerUserID') == user_id:
+            effective_permissions.add('pf_access')
+        elif not org.get('PFManagerUserID') and role_upper in ADMIN_FALLBACK_ROLES:
             effective_permissions.add('pf_access')
         else:
             if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
