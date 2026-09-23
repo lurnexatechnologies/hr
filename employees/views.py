@@ -518,8 +518,9 @@ class EmployeeProfileView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnbo
             messages.error(request, "Employee not found.")
             return redirect('index')
         
-        # Fetch IsActive status from UsersTable
-        user_record = UsersTable.get_item({'UserID': employee.get('UserID', '')})
+        # Fetch user record from UsersTable if UserID is attached to employee
+        user_id = employee.get('UserID')
+        user_record = UsersTable.get_item({'UserID': user_id}) if user_id else None
         system_role = user_record.get('Role', 'Employee') if user_record else 'Employee'
 
         # Edit Authorization Rules:
@@ -534,8 +535,6 @@ class EmployeeProfileView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnbo
             if emp_id != request.user.employee_id and system_role != 'HR ADMIN':
                 can_edit = True
         
-        # Fetch IsActive status from UsersTable
-        user_record = UsersTable.get_item({'UserID': employee.get('UserID', '')})
         is_active = user_record.get('IsActive', True) if user_record else True
 
         # Fetch Leave Balances for HR to adjust
