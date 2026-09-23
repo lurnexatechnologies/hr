@@ -72,7 +72,15 @@ class BusinessLogicTestSuite(TestCase):
         except Exception:
             return None
         if len(orgs) != 1:
-            return None
+            # The fixtures set no OrgID, so the auth layer can only resolve one when
+            # exactly one organization exists. With more, users get no org, tenant
+            # filters drop every fixture row, and the failures that follow look like
+            # product bugs. Say so plainly instead of skipping in silence.
+            self.skipTest(
+                f"this suite needs exclusive use of the database: found {len(orgs)} "
+                f"organizations ({', '.join(sorted(str(o.get('OrgID')) for o in orgs))}), "
+                f"expected exactly one"
+            )
         org = orgs[0]
         org_id = org.get('OrgID')
         if not org_id:
@@ -151,7 +159,6 @@ class BusinessLogicTestSuite(TestCase):
         # and terminated before the view runs. Carry the user's current token over.
         if data.get('user_id') and 'session_token' not in data:
             try:
-                from core.dynamodb_service import UsersTable
                 u = UsersTable.get_item({'UserID': data['user_id']}) or {}
                 sessions = u.get('ActiveSessions')
                 token = None

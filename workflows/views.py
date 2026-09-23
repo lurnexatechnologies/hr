@@ -908,7 +908,11 @@ class WFHApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateView)
                 elif user_role == 'Super admin':
                     pending.append(w)
                 elif user_role == 'Manager':
-                    if w.get('ApproverID') == user_emp_id or status == 'Pending Manager Approval':
+                    # Matching on the status text alone showed every manager in the
+                    # org every employee's WFH request, reporting line or not - the
+                    # same leak the expense approvals list had. Approval was already
+                    # limited by can_act_on_request; the list now uses it too.
+                    if can_act_on_request(self.request.user, w):
                         pending.append(w)
         
         context['departments'] = sorted(list(set(e.get('Department') for e in all_employees if e.get('Department'))))

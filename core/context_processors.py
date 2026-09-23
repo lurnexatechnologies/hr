@@ -230,12 +230,16 @@ def lurnexa_settings(request):
                         for exp in all_expenses:
                             st = str(exp.get('Status', ''))
                             app_id = exp.get('ApproverID')
+                            exp_emp = exp.get('EmployeeID')
                             if st.startswith('Pending') or st == 'Manager Approved':
                                 if user_role in ['HR ADMIN', 'Super admin']:
                                     if not app_id or app_id == user_emp_id or f"Pending {user_role}" in st or st in ['Manager Approved', 'Pending HR ADMIN Approval']:
                                         count_e += 1
                                 elif user_role == 'Manager':
-                                    if app_id == user_emp_id or st == 'Pending Manager Approval':
+                                    # Count only this manager's own reportees, matching the
+                                    # approvals list. Keying off the status text counted every
+                                    # employee in the org, so the badge disagreed with the page.
+                                    if app_id == user_emp_id or exp_emp in my_reportees:
                                         count_e += 1
                         data['pending_expenses_count'] = count_e
                         
@@ -249,12 +253,14 @@ def lurnexa_settings(request):
                         for w in all_wfh:
                             st = str(w.get('Status', ''))
                             app_id = w.get('ApproverID')
+                            wfh_emp = w.get('EmployeeID')
                             if st.startswith('Pending'):
                                 if user_role in ['HR ADMIN', 'Super admin']:
                                     if not app_id or app_id == user_emp_id or f"Pending {user_role}" in st or st in ['Pending HR ADMIN Approval', 'Pending Manager Approval']:
                                         count_w += 1
                                 elif user_role == 'Manager':
-                                    if app_id == user_emp_id or st == 'Pending Manager Approval':
+                                    # Same reasoning as expenses above.
+                                    if app_id == user_emp_id or wfh_emp in my_reportees:
                                         count_w += 1
                         data['pending_wfh_count'] = count_w
                         
