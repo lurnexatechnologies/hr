@@ -156,6 +156,9 @@ X_FRAME_OPTIONS = 'SAMEORIGIN'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+# GST charged on platform subscription invoices, as a fraction (0.18 = 18%)
+PLATFORM_GST_RATE = float(os.getenv('PLATFORM_GST_RATE', '0.18'))
+
 # DynamoDB Boto3 Settings
 if DEBUG:
     DYNAMODB_ENDPOINT_URL = os.getenv('DYNAMODB_ENDPOINT_URL', 'http://127.0.0.1:8001')

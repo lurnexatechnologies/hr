@@ -7,6 +7,7 @@ from django.views.generic import TemplateView
 from auth_custom.mixins import LoginRequiredMixin, HRRequiredMixin, RoleRequiredMixin, SuperAdminRequiredMixin, FeatureRequiredMixin
 from core.dynamodb_service import PayslipsTable, EmployeesTable, AttendanceTable, LeaveRequestsTable, HolidaysTable, PayrollApprovalsTable, UsersTable, ExpensesTable
 from core.bank_service import UniversalBankService
+from payroll import statutory
 from core.utils import safe_float, safe_decimal, get_local_date, get_local_now, send_notification, resolve_workflow_step, format_day_with_ordinal, get_org_name
 from boto3.dynamodb.conditions import Key
 import io
@@ -17,7 +18,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 import datetime
 import calendar
 from decimal import Decimal
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 import os
 from django.conf import settings
 
@@ -72,10 +73,18 @@ def check_and_release_scheduled_payslips():
         print(f"Error in check_and_release_scheduled_payslips: {e}")
 
 
-def get_attendance_summary(employee_id, month, year):
+def _parse_date(value):
+    try:
+        return datetime.datetime.strptime(str(value)[:10], '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return None
+
+
+def get_attendance_summary(employee_id, month, year, joined=None, last_day=None):
     """
     Calculates total days, paid days, and lop days for a given employee and month.
     The payroll cycle is from the 27th of the previous month to the 26th of the current month.
+    Days before joined or after last_day (dates, optional) are unpaid.
     """
     # Determine the start date (27th of previous month)
     if month == 1:
@@ -147,7 +156,13 @@ def get_attendance_summary(employee_id, month, year):
     for i in range(total_days):
         date_obj = start_date + datetime.timedelta(days=i)
         date_str = date_obj.isoformat()
-        
+
+        # 0. Not employed yet, or already left: unpaid, weekends and holidays included
+        if (joined and date_obj < joined) or (last_day and date_obj > last_day):
+            if date_obj <= get_local_date():
+                lop_days += 1
+            continue
+
         # 1. Holidays are paid
         if date_str in holiday_dates:
             paid_days += 1
@@ -238,53 +253,166 @@ def calculate_industry_allowances_and_deductions(employee, attendance, month, ye
         'shift_differential_allowance': shift_differential_allowance
     }
 
-def process_payroll_logic(employee, attendance, month, year, increment=0, bonus=0):
+def load_employee_org(employee):
+    org_id = employee.get('OrgID')
+    if not org_id:
+        return {}
+    try:
+        from core.dynamodb_service import OrganizationsTable
+        return OrganizationsTable.get_item({'OrgID': org_id}) or {}
+    except Exception:
+        return {}
+
+
+def get_payroll_settings(org_rec):
+    """An org's payroll and statutory settings, with standard defaults."""
+    org_rec = org_rec or {}
+    return {
+        'pf_enabled': org_rec.get('PFEnabled', True),
+        'tds_enabled': org_rec.get('TDSEnabled', True),
+        'emp_pf_pct': float(org_rec.get('EmployeePFPercent', 12.0)) / 100.0,
+        'mgr_pf_pct': float(org_rec.get('EmployerPFPercent', 12.0)) / 100.0,
+        'basic_pct': float(org_rec.get('BasicPercent', 40.0)) / 100.0,
+        'hra_pct': float(org_rec.get('HRAPercent', 40.0)) / 100.0,
+        'std_deduction': float(org_rec.get('TaxStandardDeduction', statutory.NEW_REGIME_STD_DEDUCTION)),
+        'pf_wage_ceiling': float(org_rec.get('PFWageCeiling', 15000)),
+        'pf_restrict_to_ceiling': bool(org_rec.get('PFRestrictToCeiling', False)),
+        'labour_code_wages': org_rec.get('LabourCodeWages', True),
+        'special_allowance_is_wage': org_rec.get('SpecialAllowanceIsWage', True),
+        'tax_regime': org_rec.get('TaxRegime') or statutory.NEW_REGIME,
+        'pt_state': org_rec.get('PTState'),
+        'pt_custom_slabs': org_rec.get('PTCustomSlabs'),
+        'esi': get_esi_settings(org_rec),
+    }
+
+
+def salary_components(employee, settings, increment=0, ind_comp=None):
+    """Full-month pay components before LOP."""
+    monthly_ctc = (safe_float(employee.get('SalaryPA')) + increment) / 12
+    basic = settings['basic_pct'] * monthly_ctc
+    hra = settings['hra_pct'] * monthly_ctc
+    ind_comp = ind_comp or {}
+    return {
+        'Basic': basic,
+        'HRA': hra,
+        'SpecialAllowance': max(0, monthly_ctc - (basic + hra)),
+        'PieceRateEarnings': ind_comp.get('piece_rate_earnings', 0),
+        'SalesCommission': ind_comp.get('sales_commission', 0),
+        'ShiftDifferential': ind_comp.get('shift_differential_allowance', 0),
+    }
+
+
+def statutory_wages(components, settings, month, year, earned_ratio=1.0):
+    """Wages that PF, gratuity and encashment are calculated on. From the Labour Codes' start
+    these are Code wages; before it, Basic."""
+    earned = {k: float(v or 0) * earned_ratio for k, v in components.items()}
+    if settings['labour_code_wages'] and statutory.labour_code_applies(month, year):
+        return statutory.code_wages(earned, settings['special_allowance_is_wage'])
+    return earned.get('Basic', 0)
+
+
+def compute_pf(employee, settings, pf_wages, manual_amount=None):
+    """Employee PF and the employer's EPF, EPS and EDLI shares."""
+    capped = min(pf_wages, settings['pf_wage_ceiling'])
+    eps = 0.0833 * capped if employee.get('EPS_Eligible', True) else 0
+    if manual_amount is not None:
+        # Manual PF transaction ("cutting") for the month overrides the calculation
+        pf_employee = float(manual_amount)
+        return {'PF': pf_employee, 'EmployerPF': pf_employee - eps, 'EmployerEPS': eps, 'EmployerEDLI': 0.0}
+    if not employee.get('is_pf_applicable', True):
+        return {'PF': 0.0, 'EmployerPF': 0.0, 'EmployerEPS': 0.0, 'EmployerEDLI': 0.0}
+    base = capped if settings['pf_restrict_to_ceiling'] else pf_wages
+    return {
+        'PF': settings['emp_pf_pct'] * base,
+        'EmployerPF': settings['mgr_pf_pct'] * base - eps,
+        'EmployerEPS': eps,
+        'EmployerEDLI': 0.005 * capped if employee.get('EDLI_Applicable', True) else 0.0,
+    }
+
+
+def compute_esi(settings, gross_salary, adjusted_gross, month, year, history):
+    """(employee, employer) ESI. Coverage is decided on the regular monthly wage; once covered,
+    an employee stays covered for the rest of the contribution period even after a raise."""
+    esi = settings['esi']
+    if not esi['enabled']:
+        return 0.0, 0.0
+    period = statutory.esi_contribution_period(month, year)
+    covered_earlier = any(
+        safe_float(p.get('ESI')) > 0 and statutory.esi_contribution_period(*_month_year_parts(my)) == period
+        for my, p in history.items()
+    )
+    covered = gross_salary <= esi['ceiling'] or covered_earlier
+    return statutory.esi_contributions(adjusted_gross, covered, esi['employee_rate'], esi['employer_rate'])
+
+
+def statutory_income(payslip):
+    """A past payslip's income for PT and TDS: its full-month salary, so LOP in an earlier
+    month doesn't lower later deductions. Older payslips without GrossSalary use AdjustedGross."""
+    return safe_float(payslip.get('GrossSalary') or payslip.get('AdjustedGross'))
+
+
+def employee_pt_state(employee, settings):
+    return employee.get('WorkState') or settings['pt_state']
+
+
+def compute_pt(employee, settings, adjusted_gross, month, year, history):
+    """PT for the employee's work state (or the org's). Half-yearly states are charged on the
+    whole half's gross in September and March."""
+    state = employee_pt_state(employee, settings)
+    half_income = None
+    if statutory.is_half_yearly_pt(state, datetime.date(year, month, 1)):
+        half = {_month_key(m, y) for m, y in statutory.half_year_months(month, year)}
+        half_income = adjusted_gross + sum(statutory_income(p) for my, p in history.items() if my in half)
+    return statutory.professional_tax(
+        adjusted_gross, month, state=state, gender=employee.get('Gender'),
+        custom_slabs=settings['pt_custom_slabs'], year=year, half_year_income=half_income)
+
+
+def projected_tds(employee, settings, month, year, history, current_income, current_pt, current_pf,
+                  monthly_gross_ahead, months_ahead, extra_income=0):
+    """Tax for the year on actual pay so far plus projected pay, less TDS already deducted."""
+    regime = employee.get('TaxRegime') or settings['tax_regime']
+    fy_year = statutory.fy_start_year(month, year)
+    ytd_income = sum(statutory_income(p) + safe_float(p.get('Bonus')) for p in history.values())
+    ytd_pt = sum(safe_float(p.get('PT')) for p in history.values())
+    ytd_pf = sum(safe_float(p.get('PF')) for p in history.values())
+    gross_annual = ytd_income + current_income + extra_income + monthly_gross_ahead * months_ahead
+    taxable = statutory.taxable_salary(
+        gross_annual, regime, settings['std_deduction'],
+        annual_pt=ytd_pt + current_pt * (months_ahead + 1),
+        annual_employee_pf=ytd_pf + current_pf * (months_ahead + 1),
+        fy_year=fy_year,
+    )
+    return statutory.annual_income_tax(taxable, regime, fy_year)
+
+
+def process_payroll_logic(employee, attendance, month, year, increment=0, bonus=0, salary_pa=None):
+    """salary_pa: the annual salary to pay the month on, when it isn't the employee's current
+    SalaryPA (see salary_for_month)."""
     if not attendance or not isinstance(attendance, dict):
         attendance = {"total_days": 30, "paid_days": 30, "lop_days": 0}
+    if salary_pa is not None:
+        employee = {**employee, 'SalaryPA': salary_pa}
 
     # Evaluate Multi-Industry Compensation Strategies
     ind_comp = calculate_industry_allowances_and_deductions(employee, attendance, month, year)
 
     # =========================
-    # 1. MONTHLY CTC
+    # 1. MONTHLY CTC & SETTINGS
     # =========================
     salary_pa = safe_float(employee.get('SalaryPA'))
-    
     current_annual_salary = salary_pa + increment
-    monthly_ctc = current_annual_salary / 12
-
-    # Fetch Organization Tax, PF & Salary Component Settings
-    org_id = employee.get('OrgID')
-    org_rec = None
-    if org_id:
-        try:
-            from core.dynamodb_service import OrganizationsTable
-            org_rec = OrganizationsTable.get_item({'OrgID': org_id})
-        except Exception:
-            pass
-
-    # Extract dynamic settings with standard fallback defaults
-    pf_enabled = org_rec.get('PFEnabled', True) if org_rec else True
-    tds_enabled = org_rec.get('TDSEnabled', True) if org_rec else True
-    emp_pf_pct = float(org_rec.get('EmployeePFPercent', 12.0) if org_rec else 12.0) / 100.0
-    mgr_pf_pct = float(org_rec.get('EmployerPFPercent', 12.0) if org_rec else 12.0) / 100.0
-    basic_pct = float(org_rec.get('BasicPercent', 40.0) if org_rec else 40.0) / 100.0
-    hra_pct = float(org_rec.get('HRAPercent', 40.0) if org_rec else 40.0) / 100.0
-    std_deduction = float(org_rec.get('TaxStandardDeduction', 75000.0) if org_rec else 75000.0)
+    settings = get_payroll_settings(load_employee_org(employee))
+    tax_regime = employee.get('TaxRegime') or settings['tax_regime']
 
     # =========================
     # 2. SALARY STRUCTURE (DYNAMIC)
     # =========================
-    basic = basic_pct * monthly_ctc
-    hra = hra_pct * monthly_ctc
-    special_allowance = max(0, monthly_ctc - (basic + hra))
-
-    gross_salary = (
-        basic + hra + special_allowance + 
-        ind_comp['piece_rate_earnings'] + 
-        ind_comp['sales_commission'] + 
-        ind_comp['shift_differential_allowance']
-    )
+    components = salary_components(employee, settings, increment, ind_comp)
+    basic = components['Basic']
+    hra = components['HRA']
+    special_allowance = components['SpecialAllowance']
+    gross_salary = sum(components.values())
 
     # =========================
     # 3. LOP (LEAVE DEDUCTION)
@@ -294,118 +422,84 @@ def process_payroll_logic(employee, attendance, month, year, increment=0, bonus=
 
     per_day_salary = gross_salary / total_days if total_days > 0 else 0
     lop_deduction = per_day_salary * lop_days
-    
+
     # Cap LOP Deduction so it never exceeds Gross Salary
     if lop_deduction > gross_salary:
         lop_deduction = gross_salary
 
     adjusted_gross = max(0, gross_salary - lop_deduction)
+    # PF, ESI, PT and TDS are worked out on the full-month salary, so LOP only reduces the
+    # LOP deduction line and net pay, not the statutory deductions
+    pf_wages = statutory_wages(components, settings, month, year)
+
+    # Payslips already generated this financial year drive the TDS true-up, ESI continuity and half-yearly PT
+    is_intern = employee.get('EmploymentType') == 'Intern'
+    history = get_fy_payslip_history(employee.get('EmployeeID'), month, year) if not is_intern else {}
 
     # =========================
     # 4. PF CALCULATION (DYNAMIC ORG SETTINGS)
     # =========================
-    pf_employee = 0
-    pf_employer = 0
-    eps_employer = 0
-    edli_employer = 0
-    
-    # Check for Intern status (No PF or ESI for interns)
-    is_intern = employee.get('EmploymentType') == 'Intern'
-    
-    # Check for Manual PF Transaction first (Manual "Cutting")
-    from core.dynamodb_service import PFTransactionsTable
-    month_year = datetime.date(year, month, 1).strftime("%b_%Y").lower()
-    manual_pf = None
-    if not is_intern and pf_enabled:
-        manual_pf = PFTransactionsTable.get_item({'EmployeeID': employee.get('EmployeeID'), 'MonthYear': month_year})
-    
-    if not is_intern and pf_enabled and manual_pf:
-        pf_employee = float(manual_pf.get('Amount', 0))
-        if employee.get('EPS_Eligible', True):
-            eps_wage_base = min(basic, 15000)
-            eps_employer = 0.0833 * eps_wage_base
-            pf_employer = pf_employee - eps_employer
-        else:
-            pf_employer = pf_employee
-            
-    elif not is_intern and pf_enabled and employee.get('is_pf_applicable', True):
-        # Automated calculation using org EmployeePFPercent & EmployerPFPercent
-        pf_employee = emp_pf_pct * basic
-        
-        if employee.get('EPS_Eligible', True):
-            eps_wage_base = min(basic, 15000)
-            eps_employer = 0.0833 * eps_wage_base
-            pf_employer = (mgr_pf_pct * basic) - eps_employer
-        else:
-            pf_employer = mgr_pf_pct * basic
-            
-        if employee.get('EDLI_Applicable', True):
-            edli_wage_base = min(basic, 15000)
-            edli_employer = 0.005 * edli_wage_base
+    pf = {'PF': 0.0, 'EmployerPF': 0.0, 'EmployerEPS': 0.0, 'EmployerEDLI': 0.0}
+    if not is_intern and settings['pf_enabled']:
+        from core.dynamodb_service import PFTransactionsTable
+        manual_pf = PFTransactionsTable.get_item({'EmployeeID': employee.get('EmployeeID'), 'MonthYear': _month_key(month, year)})
+        pf = compute_pf(employee, settings, pf_wages, manual_pf.get('Amount', 0) if manual_pf else None)
+    pf_employee = pf['PF']
 
     # =========================
     # 5. ESI CALCULATION
     # =========================
-    esi_employee = 0
-    if not is_intern:
-        from core.dynamodb_service import SettingsTable
-        esi_setting = SettingsTable.get_item({'SettingKey': 'Global_ESI_Amount'})
-        if esi_setting and esi_setting.get('Value'):
-            esi_employee = float(esi_setting['Value'])
+    esi_employee, esi_employer = (0.0, 0.0) if is_intern else compute_esi(
+        settings, gross_salary, gross_salary, month, year, history)
 
     # =========================
     # 6. PROFESSIONAL TAX
     # =========================
-    pt = 0
-    if not is_intern:
-        if adjusted_gross > 20000:
-            pt = 200
-        elif adjusted_gross > 15000:
-            pt = 150
+    pt = 0 if is_intern else compute_pt(employee, settings, gross_salary, month, year, history)
 
     # =========================
     # 7. TDS CALCULATION (DYNAMIC ORG SETTINGS)
     # =========================
+    # Projects the year's salary from payslips already paid this FY plus the current pay for the
+    # months left, then spreads the tax still owed over those months. This self-corrects any
+    # over- or under-deduction from earlier months. Tax on a bonus is taken in the month it's paid.
     tds = 0
-    if not is_intern and tds_enabled:
-        annual_income = current_annual_salary
-        taxable_income = max(0, annual_income - std_deduction)
-        
-        if taxable_income > 700000:  # Rebate up to 7L taxable income
-            tax = 0
-            # 3L - 7L: 5%
-            if taxable_income > 300000:
-                tax += min(taxable_income - 300000, 400000) * 0.05
-            # 7L - 10L: 10%
-            if taxable_income > 700000:
-                tax += min(taxable_income - 700000, 300000) * 0.10
-            # 10L - 12L: 15%
-            if taxable_income > 1000000:
-                tax += min(taxable_income - 1000000, 200000) * 0.15
-            # 12L - 15L: 20%
-            if taxable_income > 1200000:
-                tax += min(taxable_income - 1200000, 300000) * 0.20
-            # Above 15L: 30%
-            if taxable_income > 1500000:
-                tax += (taxable_income - 1500000) * 0.30
-                
-            # Health & Education Cess (4%)
-            total_tax = tax * 1.04
-            tds = total_tax / 12
+    if not is_intern and settings['tds_enabled']:
+        # Earlier months of this FY with no payslip here (e.g. the org started using payroll
+        # mid-year) are assumed paid at the current rate, with TDS spread evenly over them too
+        unrecorded = count_unrecorded_fy_months(employee.get('JoinedDate'), month, year, history)
+        months_ahead = statutory.months_left_in_fy(month) - 1 + unrecorded
+        ytd_tds = sum(safe_float(p.get('TDS')) for p in history.values())
+        regular_tax = projected_tds(employee, settings, month, year, history, gross_salary, pt, pf_employee,
+                                    gross_salary, months_ahead)
+        tds = max(0, regular_tax - ytd_tds) / (months_ahead + 1)
+        if bonus:
+            with_bonus = projected_tds(employee, settings, month, year, history, gross_salary, pt, pf_employee,
+                                       gross_salary, months_ahead, extra_income=bonus)
+            tds += max(0, with_bonus - regular_tax)
 
     # =========================
-    # 8. TOTAL DEDUCTIONS
+    # 8. STATUTORY ARREARS
+    # =========================
+    # PF/ESI differences for closed months, approved by HR from the arrears screen
+    arrears = {} if is_intern else pending_arrears_for(employee, month, year)
+    arrears_totals = arrears.get('Totals', {})
+    pf_arrears = safe_float(arrears_totals.get('PF'))
+    esi_arrears = safe_float(arrears_totals.get('ESI'))
+
+    # =========================
+    # 9. TOTAL DEDUCTIONS
     # =========================
     till_shortage = ind_comp['till_shortage_deduction']
-    total_deductions = pf_employee + esi_employee + pt + tds + till_shortage
+    total_deductions = pf_employee + esi_employee + pt + tds + till_shortage + pf_arrears + esi_arrears
 
     # =========================
-    # 9. NET SALARY
+    # 10. NET SALARY
     # =========================
     net_salary = (adjusted_gross - total_deductions) + bonus
     net_salary = max(0, net_salary)
 
-    return {
+    result = {
         "BaseSalaryPA": Decimal(str(round(salary_pa, 2))),
         "IncrementAdded": Decimal(str(round(increment, 2))),
         "NewSalaryPA": Decimal(str(round(current_annual_salary, 2))),
@@ -419,17 +513,392 @@ def process_payroll_logic(employee, attendance, month, year, increment=0, bonus=
         "GrossSalary": Decimal(str(round(gross_salary, 2))),
         "LOPDeduction": Decimal(str(round(lop_deduction, 2))),
         "AdjustedGross": Decimal(str(round(adjusted_gross, 2))),
+        "PFWages": Decimal(str(round(pf_wages, 2))),
         "PF": Decimal(str(round(pf_employee, 2))),
-        "EmployerPF": Decimal(str(round(pf_employer, 2))),
-        "EmployerEPS": Decimal(str(round(eps_employer, 2))),
-        "EmployerEDLI": Decimal(str(round(edli_employer, 2))),
+        "EmployerPF": Decimal(str(round(pf['EmployerPF'], 2))),
+        "EmployerEPS": Decimal(str(round(pf['EmployerEPS'], 2))),
+        "EmployerEDLI": Decimal(str(round(pf['EmployerEDLI'], 2))),
         "ESI": Decimal(str(round(esi_employee, 2))),
+        "EmployerESI": Decimal(str(round(esi_employer, 2))),
         "PT": Decimal(str(round(pt, 2))),
         "TDS": Decimal(str(round(tds, 2))),
+        "TaxRegime": tax_regime,
+        "PFArrears": Decimal(str(round(pf_arrears, 2))),
+        "ESIArrears": Decimal(str(round(esi_arrears, 2))),
         "Bonus": Decimal(str(round(bonus, 2))),
         "TotalDeductions": Decimal(str(round(total_deductions, 2))),
         "NetPay": Decimal(str(round(net_salary, 2))),
     }
+    if arrears:
+        result["ArrearsDetail"] = arrears
+    return result
+
+
+# Numeric payslip fields stored as Decimal when an approved batch is published
+PAYSLIP_DECIMAL_FIELDS = [
+    'NetPay', 'Basic', 'HRA', 'SpecialAllowance', 'PFWages', 'PF', 'EmployerPF', 'EmployerEPS',
+    'EmployerEDLI', 'ESI', 'EmployerESI', 'PT', 'TDS', 'PFArrears', 'ESIArrears', 'Bonus',
+    'GrossSalary', 'TotalDeductions', 'AdjustedGross', 'LOPDeduction', 'IncrementAdded',
+    'BaseSalaryPA', 'NewSalaryPA',
+]
+
+# Statutory lines that arrears recalculate, and which of them come out of the employee's pay
+ARREARS_FIELDS = ['PF', 'EmployerPF', 'EmployerEPS', 'EmployerEDLI', 'ESI', 'EmployerESI']
+ARREARS_EMPLOYEE_FIELDS = ['PF', 'ESI']
+
+
+def _month_key(month, year):
+    return datetime.date(year, month, 1).strftime("%b_%Y").lower()
+
+
+def _month_year_parts(month_year):
+    """'apr_2026' -> (4, 2026)"""
+    dt = datetime.datetime.strptime(month_year, "%b_%Y")
+    return dt.month, dt.year
+
+
+def _month_sort_key(month_year):
+    try:
+        m, y = _month_year_parts(month_year)
+        return (y, m)
+    except (TypeError, ValueError):
+        return (0, 0)
+
+
+def fy_history_from(payslips, month, year):
+    """From a list of payslips, those for earlier months of the FY containing month/year."""
+    fy_months = statutory.financial_year_months(month, year)
+    earlier = {_month_key(m, y) for m, y in fy_months[:fy_months.index((month, year))]}
+    return {p['MonthYear']: p for p in payslips if p.get('MonthYear') in earlier}
+
+
+def get_employee_payslips(employee_id):
+    if not employee_id:
+        return []
+    try:
+        return PayslipsTable.query(KeyConditionExpression=Key('EmployeeID').eq(employee_id))
+    except Exception as e:
+        print(f"Error fetching payslips for {employee_id}: {e}")
+        return []
+
+
+def get_fy_payslip_history(employee_id, month, year):
+    """Payslips generated for earlier months of the financial year containing month/year,
+    keyed by MonthYear."""
+    if not employee_id or month == 4:
+        return {}
+    return fy_history_from(get_employee_payslips(employee_id), month, year)
+
+
+def count_unrecorded_fy_months(joined_date, month, year, history):
+    """Earlier months of this FY, from joining onwards, that have no payslip."""
+    joined = None
+    try:
+        joined = datetime.datetime.strptime(str(joined_date), '%Y-%m-%d').date().replace(day=1)
+    except (TypeError, ValueError):
+        pass
+    fy_months = statutory.financial_year_months(month, year)
+    count = 0
+    for m, y in fy_months[:fy_months.index((month, year))]:
+        if joined and datetime.date(y, m, 1) < joined:
+            continue
+        if _month_key(m, y) not in history:
+            count += 1
+    return count
+
+
+def get_esi_settings(org_rec):
+    """Per-org ESI settings. Orgs that never saved them keep ESI on only if the old global
+    flat-amount setting was in use."""
+    org_rec = org_rec or {}
+    enabled = org_rec.get('ESIEnabled')
+    if enabled is None:
+        from core.dynamodb_service import SettingsTable
+        try:
+            legacy = SettingsTable.get_item({'SettingKey': 'Global_ESI_Amount'})
+        except Exception:
+            legacy = None
+        enabled = bool(legacy and legacy.get('Value'))
+    return {
+        'enabled': bool(enabled),
+        'employee_rate': float(org_rec.get('ESIEmployeePercent', statutory.ESI_EMPLOYEE_RATE)),
+        'employer_rate': float(org_rec.get('ESIEmployerPercent', statutory.ESI_EMPLOYER_RATE)),
+        'ceiling': float(org_rec.get('ESIWageCeiling', statutory.ESI_WAGE_CEILING)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Statutory arrears
+# ---------------------------------------------------------------------------
+def _settled_adjustments(payslip):
+    """Arrears already settled against a payslip, summed per field. Keyed by the month that
+    settled them, so re-running that month doesn't count them twice."""
+    totals = {}
+    for adjustment in (payslip.get('ArrearsSettled') or {}).values():
+        for field, amount in (adjustment or {}).items():
+            totals[field] = totals.get(field, 0.0) + safe_float(amount)
+    return totals
+
+
+def compute_statutory_arrears(employee, payslips, from_month, from_year, before_month, before_year, org_rec=None):
+    """Recalculate PF and ESI on payslips from from_month/year up to (not including)
+    before_month/year under the current rules, and return the differences.
+    Returns {'Months': {month_year: {field: diff}}, 'Totals': {field: total}}."""
+    if employee.get('EmploymentType') == 'Intern':
+        return {'Months': {}, 'Totals': {}}
+    settings = get_payroll_settings(org_rec if org_rec is not None else load_employee_org(employee))
+    start = (from_year, from_month)
+    end = (before_year, before_month)
+    from core.dynamodb_service import PFTransactionsTable
+
+    months = {}
+    totals = {f: 0.0 for f in ARREARS_FIELDS}
+    for p in sorted(payslips, key=lambda x: _month_sort_key(x.get('MonthYear'))):
+        key = _month_sort_key(p.get('MonthYear'))
+        if not (start <= key < end):
+            continue
+        year, month = key
+        # Same basis as process_payroll_logic: statutory amounts on the full-month salary, not net of LOP
+        gross = safe_float(p.get('GrossSalary'))
+        components = {name: safe_float(p.get(name)) for name in statutory.COMPONENT_CLASSES}
+
+        recalculated = {f: 0.0 for f in ARREARS_FIELDS}
+        if settings['pf_enabled']:
+            manual = PFTransactionsTable.get_item({'EmployeeID': employee.get('EmployeeID'), 'MonthYear': p['MonthYear']})
+            if manual:
+                # A manually recorded PF amount stands; only recompute what isn't manual
+                recalculated.update({f: safe_float(p.get(f)) for f in ['PF', 'EmployerPF', 'EmployerEPS', 'EmployerEDLI']})
+            else:
+                recalculated.update(compute_pf(employee, settings, statutory_wages(components, settings, month, year)))
+        esi_employee, esi_employer = compute_esi(settings, gross, gross, month, year, fy_history_from(payslips, month, year))
+        recalculated['ESI'], recalculated['EmployerESI'] = esi_employee, esi_employer
+
+        already = _settled_adjustments(p)
+        diffs = {}
+        for f in ARREARS_FIELDS:
+            diff = round(recalculated[f] - safe_float(p.get(f)) - already.get(f, 0.0), 2)
+            if abs(diff) >= 1:
+                diffs[f] = diff
+                totals[f] += diff
+        if diffs:
+            months[p['MonthYear']] = diffs
+    return {'Months': months, 'Totals': {f: round(v, 2) for f, v in totals.items() if v}}
+
+
+def pending_arrears_for(employee, month, year):
+    """Arrears to settle in this month's payslip: the employee's approved pending arrears, or,
+    when this month is being re-run, the arrears its existing payslip already carries."""
+    pending = employee.get('PendingStatutoryArrears')
+    if pending and pending.get('Months'):
+        return _plain_arrears(pending)
+    existing = PayslipsTable.get_item({'EmployeeID': employee.get('EmployeeID'), 'MonthYear': _month_key(month, year)}) \
+        if employee.get('EmployeeID') else None
+    if existing and existing.get('ArrearsDetail'):
+        return _plain_arrears(existing['ArrearsDetail'])
+    return {}
+
+
+def _plain_arrears(arrears):
+    """Arrears as plain strings, safe to serialize into approval batches and DynamoDB."""
+    return {
+        'Months': {my: {f: str(round(safe_float(v), 2)) for f, v in diffs.items()}
+                   for my, diffs in (arrears.get('Months') or {}).items()},
+        'Totals': {f: str(round(safe_float(v), 2)) for f, v in (arrears.get('Totals') or {}).items()},
+    }
+
+
+def settle_statutory_arrears(employee_id, payslip):
+    """After a payslip carrying arrears is published, record them against the months they
+    correct and clear the employee's pending arrears."""
+    detail = payslip.get('ArrearsDetail')
+    if not detail:
+        return
+    settling_month = payslip.get('MonthYear')
+    for month_year, diffs in (detail.get('Months') or {}).items():
+        try:
+            PayslipsTable.update_item(
+                Key={'EmployeeID': employee_id, 'MonthYear': month_year},
+                UpdateExpression="SET ArrearsSettled = if_not_exists(ArrearsSettled, :empty)",
+                ExpressionAttributeValues={':empty': {}},
+            )
+            PayslipsTable.update_item(
+                Key={'EmployeeID': employee_id, 'MonthYear': month_year},
+                UpdateExpression="SET ArrearsSettled.#m = :d",
+                ExpressionAttributeNames={'#m': settling_month},
+                ExpressionAttributeValues={':d': {f: Decimal(str(v)) for f, v in diffs.items()}},
+            )
+        except Exception as e:
+            print(f"Error recording settled arrears on {employee_id} {month_year}: {e}")
+    try:
+        EmployeesTable.update_item(
+            Key={'EmployeeID': employee_id},
+            UpdateExpression="REMOVE PendingStatutoryArrears",
+        )
+    except Exception as e:
+        print(f"Error clearing pending arrears for {employee_id}: {e}")
+
+
+def employee_attendance_summary(employee, month, year):
+    """Attendance for the payroll month, with days outside the employee's employment unpaid."""
+    return get_attendance_summary(employee.get('EmployeeID'), month, year,
+                                  joined=_parse_date(employee.get('JoinedDate')),
+                                  last_day=_parse_date(employee.get('LastWorkingDate')))
+
+
+def build_run_attendance(employee, lop_mode, manual_lop_days, month, year):
+    """Attendance for a payroll run row: automatic from records, or HR-entered LOP days.
+    A blank manual entry falls back to the automatic figure rather than silently meaning 0."""
+    if lop_mode != 'manual' or str(manual_lop_days if manual_lop_days is not None else '').strip() == '':
+        return employee_attendance_summary(employee, month, year)
+    start_date, end_date = payroll_cycle(month, year)
+    num_days_period = (end_date - start_date).days + 1
+    # Keep HR's figure within the cycle so it can't push pay above gross or paid days below 0
+    manual_days = min(max(safe_float(manual_lop_days), 0.0), float(num_days_period))
+    return {
+        "total_days": num_days_period,
+        "paid_days": num_days_period - manual_days,
+        "lop_days": manual_days
+    }
+
+
+def payroll_cycle(month, year):
+    """The payroll period for a month: the 27th of the previous month to the 26th."""
+    if month == 1:
+        prev_month, prev_year = 12, year - 1
+    else:
+        prev_month, prev_year = month - 1, year
+    return datetime.date(prev_year, prev_month, 27), datetime.date(year, month, 26)
+
+
+# Earlier months, besides the current one, that payroll can be run for from the run screen
+PAST_PAYROLL_MONTHS = 12
+
+
+def payroll_month_choices(today):
+    """(month, year) pairs payroll can be run for: the current month and the ones before it, newest first."""
+    choices = []
+    month, year = today.month, today.year
+    for _ in range(PAST_PAYROLL_MONTHS + 1):
+        choices.append((month, year))
+        month, year = (12, year - 1) if month == 1 else (month - 1, year)
+    return choices
+
+
+def parse_payroll_month(value, today):
+    """(month, year) for a run-screen month such as 'sep_2026'. Blank means the current month;
+    anything that isn't one of the choices returns None."""
+    value = str(value or '').strip().lower()
+    if not value:
+        return today.month, today.year
+    try:
+        parsed = _month_year_parts(value)
+    except ValueError:
+        return None
+    return parsed if parsed in payroll_month_choices(today) else None
+
+
+def pending_payroll_employee_ids(month_year):
+    """Employees in a payroll batch for month_year that is still waiting for approval."""
+    try:
+        requests = PayrollApprovalsTable.scan()
+    except Exception as e:
+        print(f"Error loading payroll approvals: {e}")
+        return set()
+    ids = set()
+    for r in requests:
+        status = str(r.get('Status') or '')
+        if r.get('MonthYear') != month_year or status == 'Approved' or status.startswith('Rejected'):
+            continue
+        ids.update(b.get('EmployeeID') for b in (r.get('BatchData') or []))
+    return ids
+
+
+def payroll_run_block(employee, month, year, payslips, pending_ids, is_current):
+    """Why an employee can't be in the payroll run for month/year, or None if they can.
+    Earlier months run in order, like a locked payroll calendar: a month that already has the
+    employee's payslip, or comes before one, is closed and is corrected through arrears instead."""
+    start, end = payroll_cycle(month, year)
+    joined = _parse_date(employee.get('JoinedDate'))
+    if joined and joined > end:
+        return 'Joined after this month'
+    last_day = _parse_date(employee.get('LastWorkingDate'))
+    if last_day and last_day < start:
+        return 'Left before this month'
+    if employee.get('EmployeeID') in pending_ids:
+        return 'Awaiting approval'
+    if is_current:
+        return None  # the current month can be re-run to correct it
+    processed = {_month_sort_key(p.get('MonthYear')) for p in payslips}
+    if (year, month) in processed:
+        return 'Already generated'
+    if any(m > (year, month) for m in processed):
+        return 'Later month already processed'
+    return None
+
+
+def salary_revisions(employee, letters=None):
+    """The employee's salary changes, oldest first. Recorded SalaryRevisions, plus applied hike and
+    promotion letters from before revisions were recorded (a hike gives its percentage, a promotion
+    only the new salary)."""
+    recorded = [dict(r) for r in (employee.get('SalaryRevisions') or []) if r.get('EffectiveDate')]
+    seen = {r.get('LetterID') for r in recorded if r.get('LetterID')}
+    if letters is None:
+        from core.dynamodb_service import EmployeeLettersTable
+        try:
+            letters = EmployeeLettersTable.query(KeyConditionExpression=Key('EmployeeID').eq(employee.get('EmployeeID'))) \
+                if employee.get('EmployeeID') else []
+        except Exception as e:
+            print(f"Error fetching letters for {employee.get('EmployeeID')}: {e}")
+            letters = []
+    legacy = []
+    for l in letters:
+        if l.get('EmployeeID') != employee.get('EmployeeID') or not l.get('EffectiveDate') or l.get('LetterID') in seen:
+            continue
+        if l.get('LetterType') == 'Hike Letter' and l.get('HikeApplied'):
+            legacy.append({'EffectiveDate': l['EffectiveDate'], 'HikePercentage': l.get('HikePercentage')})
+        elif l.get('LetterType') == 'Promotion Letter' and l.get('PromotionApplied') and l.get('NewSalary'):
+            legacy.append({'EffectiveDate': l['EffectiveDate'], 'SalaryPA': l['NewSalary']})
+    return sorted(recorded + legacy, key=lambda r: (str(r['EffectiveDate'])[:10], r.get('RecordedAt', '')))
+
+
+def salary_for_month(employee, month, year, letters=None, payslips=None, today=None):
+    """Annual salary in effect for a payroll month. The current month uses the employee's SalaryPA.
+    For an earlier month, salary changes effective after that month's cycle are unwound from the
+    current salary, newest first. If one can't be unwound (an old promotion letter doesn't say what
+    the salary was before), or no changes have been recorded for the employee, the salary on their
+    latest payslip at or before the month is used, then the current salary."""
+    current = safe_float(employee.get('SalaryPA'))
+    today = today or get_local_date()
+    if (year, month) >= (today.year, today.month):
+        return current
+    cycle_end = payroll_cycle(month, year)[1].isoformat()
+    revisions = salary_revisions(employee, letters)
+    later = [r for r in revisions if str(r['EffectiveDate'])[:10] > cycle_end]
+    salary, resolved = current, True
+    for r in reversed(later):
+        if r.get('PreviousSalaryPA') not in (None, ''):
+            salary = safe_float(r['PreviousSalaryPA'])
+        elif 'HikePercentage' in r:
+            salary = salary / (1 + safe_float(r['HikePercentage']) / 100)
+        else:
+            resolved = False
+            break
+    if resolved and (later or employee.get('SalaryRevisions')):
+        return round(salary, 2)
+
+    if payslips is None:
+        payslips = get_employee_payslips(employee.get('EmployeeID'))
+    paid = [p for p in payslips if _month_sort_key(p.get('MonthYear')) <= (year, month)
+            and safe_float(p.get('NewSalaryPA') or p.get('BaseSalaryPA')) > 0]
+    if paid:
+        latest = max(paid, key=lambda p: _month_sort_key(p.get('MonthYear')))
+        return safe_float(latest.get('NewSalaryPA') or latest.get('BaseSalaryPA'))
+    return current
+
+
+def payroll_month_label(month, year):
+    return datetime.date(year, month, 1).strftime('%B %Y')
+
 
 def has_payroll_access(request):
     """Payroll is for the org's designated Payroll Manager (or anyone granted payroll_access).
@@ -448,6 +917,30 @@ def _vault_lock_state(user_id):
     replayed older cookie can't reset the counter."""
     rec = UsersTable.get_item({'UserID': user_id}) or {}
     return int(rec.get('PayrollFailedAttempts') or 0), float(rec.get('PayrollLockoutUntil') or 0)
+
+
+def _vault_usernames(user_data, request):
+    """Usernames the Payroll Vault accepts: the vault username once one is set, otherwise
+    whatever the user signs in to the app with - email or Employee ID. Matching only the email
+    rejected designated payroll managers who sign in with their Employee ID."""
+    custom = str(user_data.get('PayrollVaultUsername') or '').strip()
+    if custom:
+        return {custom.lower()}
+    names = [user_data.get('Username'), user_data.get('Email'), user_data.get('EmployeeID'), request.user.email]
+    return {str(n).strip().lower() for n in names if n and str(n).strip()}
+
+
+def reset_vault_credentials(user_id):
+    """Drop a user's separate Payroll Vault credentials and lockout, so their login email or
+    Employee ID and password unlock the vault again. Used when payroll is handed to them and
+    when the Super admin resets a payroll officer who has forgotten their vault credentials."""
+    if not user_id:
+        return
+    UsersTable.update_item(
+        Key={'UserID': user_id},
+        UpdateExpression="REMOVE PayrollVaultUsername, PayrollVaultPasswordHash SET PayrollFailedAttempts = :z, PayrollLockoutUntil = :z",
+        ExpressionAttributeValues={':z': 0},
+    )
 
 
 def _save_vault_lock_state(user_id, attempts, lockout_until):
@@ -529,10 +1022,9 @@ class PayrollLoginView(FeatureRequiredMixin, LoginRequiredMixin, View):
             messages.error(request, "Authentication failed. User record not found.")
             return redirect('payroll_login')
 
-        expected_username = user_data.get('PayrollVaultUsername') or user_data.get('Username') or user_data.get('Email') or request.user.email or ''
         hashed = user_data.get('PayrollVaultPasswordHash') or user_data.get('PasswordHash') or user_data.get('Password') or ''
-        
-        is_user_valid = (username.lower() == expected_username.strip().lower())
+
+        is_user_valid = username.lower() in _vault_usernames(user_data, request)
         is_pw_valid = False
 
         if is_user_valid:
@@ -567,7 +1059,11 @@ class PayrollLoginView(FeatureRequiredMixin, LoginRequiredMixin, View):
                 messages.error(request, f"Too many failed attempts. Account locked for {self.LOCKOUT_SECONDS // 60} minutes.")
             else:
                 _save_vault_lock_state(request.user.user_id, attempts, 0)
-                messages.error(request, f"Incorrect Vault credentials. {remaining} attempt(s) remaining.")
+                hint = ""
+                if user_data.get('PayrollVaultUsername') or user_data.get('PayrollVaultPasswordHash'):
+                    hint = (" Your account uses separate Vault credentials, not your login password."
+                            " If you've forgotten them, your Super admin can reset them in Organization Settings.")
+                messages.error(request, f"Incorrect Vault credentials. {remaining} attempt(s) remaining.{hint}")
 
             return redirect('payroll_login')
 
@@ -597,11 +1093,10 @@ class ChangePayrollVaultCredentialsView(FeatureRequiredMixin, PayrollRequiredMix
             messages.error(request, "User record not found.")
             return redirect('manage_payroll')
 
-        expected_username = user_data.get('PayrollVaultUsername') or user_data.get('Username') or user_data.get('Email') or request.user.email or ''
         expected_hash = user_data.get('PayrollVaultPasswordHash') or user_data.get('PasswordHash') or user_data.get('Password') or ''
 
         # Verify old username
-        if old_username.lower() != expected_username.strip().lower():
+        if old_username.lower() not in _vault_usernames(user_data, request):
             messages.error(request, "Incorrect old Vault Username.")
             return redirect('manage_payroll')
 
@@ -709,11 +1204,14 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
         all_payslips = PayslipsTable.scan()
         today = get_local_date()
         
-        # Filter out Super admin from payroll processing
+        # Filter out Super admin from payroll processing, and leavers paid through a final settlement
+        settled_ids = settled_employee_ids()
         active_employees_list = []
         for emp in all_employees:
             user = next((u for u in all_users if u.get('UserID') == emp.get('UserID')), None)
             if user and user.get('Role') == 'Super admin':
+                continue
+            if emp.get('EmployeeID') in settled_ids:
                 continue
             active_employees_list.append(emp)
         all_employees = active_employees_list
@@ -723,36 +1221,74 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
         
         from core.dynamodb_service import EmployeeLettersTable
         all_letters = EmployeeLettersTable.scan()
-        current_month_str = f"{today.year}-{today.month:02d}"
-        
+
+        # The payroll month being run: the current month, or an earlier one picked on the run screen
+        selected = parse_payroll_month(request.GET.get('month'), today)
+        if selected is None:
+            messages.warning(request, "That payroll month isn't available, so the current month is shown.")
+            selected = (today.month, today.year)
+        run_month, run_year = selected
+        is_current = (run_month, run_year) == (today.month, today.year)
+        run_key = _month_key(run_month, run_year)
+        run_month_str = f"{run_year}-{run_month:02d}"
+        pending_ids = pending_payroll_employee_ids(run_key)
+
         payroll_data = []
         for emp in all_employees:
             emp_id = emp.get('EmployeeID')
             emp_payslips = [p for p in all_payslips if p.get('EmployeeID') == emp_id]
-            latest = sorted(emp_payslips, key=lambda x: x.get('MonthYear', ''), reverse=True)
-            
-            # Generate a "Preview" for the current month
-            attendance = get_attendance_summary(emp_id, today.month, today.year)
-            preview = process_payroll_logic(emp, attendance, today.month, today.year)
-            
-            # Check for Bonus Letter this month
+            latest = sorted(emp_payslips, key=lambda x: _month_sort_key(x.get('MonthYear')), reverse=True)
+            block = payroll_run_block(emp, run_month, run_year, emp_payslips, pending_ids, is_current)
+            existing = next((p for p in emp_payslips if p.get('MonthYear') == run_key), None)
+
+            attendance = employee_attendance_summary(emp, run_month, run_year)
+
+            # Bonus letters issued in the payroll month
             auto_bonus = 0
             for l in all_letters:
-                if l.get('EmployeeID') == emp_id and l.get('LetterType') == 'Bonus Letter' and l.get('GeneratedDate', '').startswith(current_month_str):
+                if l.get('EmployeeID') == emp_id and l.get('LetterType') == 'Bonus Letter' and l.get('GeneratedDate', '').startswith(run_month_str):
                     auto_bonus += float(l.get('BonusAmount', 0))
-            
-            # If there's an auto_bonus, recalculate preview with it
-            if auto_bonus > 0:
-                preview = process_payroll_logic(emp, attendance, today.month, today.year, bonus=auto_bonus)
-                
+
+            # An earlier month is paid on the salary in effect then, not today's
+            salary_used = None
+            if block == 'Already generated' and existing:
+                preview = existing  # show what was paid rather than a recalculation
+                salary_used = safe_float(existing.get('NewSalaryPA')) or None
+            elif block in ('Joined after this month', 'Left before this month'):
+                preview = None
+            else:
+                if not is_current:
+                    salary_used = salary_for_month(emp, run_month, run_year, payslips=emp_payslips, today=today,
+                                                   letters=[l for l in all_letters if l.get('EmployeeID') == emp_id])
+                preview = process_payroll_logic(emp, attendance, run_month, run_year, bonus=auto_bonus,
+                                                salary_pa=salary_used)
+
             payroll_data.append({
                 'employee': emp,
                 'payslips': emp_payslips,
                 'latest': latest[0] if latest else None,
                 'preview': preview,
                 'attendance': attendance,
-                'auto_bonus': auto_bonus
+                'auto_bonus': auto_bonus,
+                'block': block,
+                'month_salary': salary_used if salary_used is not None
+                and round(salary_used, 2) != round(safe_float(emp.get('SalaryPA')), 2) else None,
             })
+
+        # Month picker: how far along each month's payroll is
+        active_ids = {e.get('EmployeeID') for e in all_employees}
+        done_by_month = {}
+        for p in all_payslips:
+            if p.get('EmployeeID') in active_ids:
+                done_by_month[p.get('MonthYear')] = done_by_month.get(p.get('MonthYear'), 0) + 1
+        month_choices = [{
+            'value': _month_key(m, y),
+            'label': payroll_month_label(m, y),
+            'is_current': (m, y) == (today.month, today.year),
+            'generated': done_by_month.get(_month_key(m, y), 0),
+            'selected': (m, y) == (run_month, run_year),
+        } for m, y in payroll_month_choices(today)]
+        cycle_start, cycle_end = payroll_cycle(run_month, run_year)
             
         # Global History Data
         global_history = []
@@ -785,9 +1321,6 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
         global_history_page = paginator_hist.get_page(page_hist)
         
         from core.dynamodb_service import SettingsTable, OrganizationsTable
-        esi_setting = SettingsTable.get_item({'SettingKey': 'Global_ESI_Amount'})
-        global_esi = esi_setting.get('Value') if esi_setting else None
-
         user_org_id = getattr(request.user, 'org_id', None)
         user_org_rec = None
         if user_org_id:
@@ -795,15 +1328,6 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
                 user_org_rec = OrganizationsTable.get_item({'OrgID': user_org_id})
             except Exception:
                 pass
-
-        basic_pct_val = float(user_org_rec.get('BasicPercent', 40.0) if user_org_rec else 40.0) / 100.0
-        hra_pct_val = float(user_org_rec.get('HRAPercent', 40.0) if user_org_rec else 40.0) / 100.0
-
-        # Dynamic PF & TDS settings from org config
-        pf_enabled_val = user_org_rec.get('PFEnabled', True) if user_org_rec else True
-        tds_enabled_val = user_org_rec.get('TDSEnabled', True) if user_org_rec else True
-        emp_pf_pct_val = float(user_org_rec.get('EmployeePFPercent', 12.0) if user_org_rec else 12.0) / 100.0
-        std_deduction_val = float(user_org_rec.get('TaxStandardDeduction', 75000.0) if user_org_rec else 75000.0)
 
         gen_date_setting = SettingsTable.get_item({'SettingKey': 'Payroll_Generation_Date'})
         gen_date_str = gen_date_setting.get('Value') if gen_date_setting else None
@@ -816,14 +1340,15 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
             'total_run': len(payroll_data),
             'global_history': global_history_page,
             'total_hist': len(global_history),
-            'global_esi': global_esi,
-            'basic_pct': basic_pct_val,
-            'hra_pct': hra_pct_val,
-            'pf_enabled': pf_enabled_val,
-            'tds_enabled': tds_enabled_val,
-            'emp_pf_pct': emp_pf_pct_val,
-            'std_deduction': std_deduction_val,
+            'esi_settings': get_esi_settings(user_org_rec),
             'generation_date': formatted_gen_date,
+            'month_choices': month_choices,
+            'run_month_value': run_key,
+            'run_month_label': payroll_month_label(run_month, run_year),
+            'is_past_month': not is_current,
+            'run_cycle_start': cycle_start,
+            'run_cycle_end': cycle_end,
+            'run_eligible_count': sum(1 for d in payroll_data if not d['block']),
             'active_tab': request.GET.get('active_tab', 'generate')
         }
         return render(request, 'payroll/manage.html', context)
@@ -833,8 +1358,18 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
         apply_pending_hikes()
         today = get_local_date()
         _, max_days_in_month = calendar.monthrange(today.year, today.month)
-        
-        # Enforce payroll generation only on the day/date set by Super Admin
+
+        selected = parse_payroll_month(request.POST.get('payroll_month'), today)
+        if selected is None:
+            messages.error(request, "Payroll Run Failed: choose a payroll month from the list.")
+            return redirect('manage_payroll')
+        run_month, run_year = selected
+        is_current = (run_month, run_year) == (today.month, today.year)
+        month_year = _month_key(run_month, run_year)
+        back = redirect(f"{reverse('manage_payroll')}?month={month_year}&active_tab=generate")
+
+        # Enforce payroll generation only on the day/date set by Super Admin. An earlier month's
+        # cycle has already closed, so it can be run any day.
         from core.dynamodb_service import SettingsTable
         gen_date_setting = SettingsTable.get_item({'SettingKey': 'Payroll_Generation_Date'})
         gen_date_str = gen_date_setting.get('Value') if gen_date_setting else None
@@ -868,26 +1403,35 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
             else:
                 label = "30th of month"
 
-        if today.day != target_day:
-            messages.error(request, f"Payroll Run Failed: Today is the {today.day}th. Payroll can only be executed on the {label}.")
-            return redirect('manage_payroll')
-            
+        if is_current and today.day != target_day:
+            messages.error(request, f"Payroll Run Failed: Today is the {today.day}th. Payroll can only be executed on the {label} for the current month; earlier months can be run any day.")
+            return back
+
         selected_ids = request.POST.getlist('selected_employees')
         if not selected_ids:
             messages.warning(request, "No employees were selected.")
-            return redirect('manage_payroll')
+            return back
 
-        month_year = today.strftime("%b_%Y").lower()
-        
         # Bundle data for Super Admin Approval
         batch_data = []
+        skipped = {}
+        settled_ids = settled_employee_ids()
+        pending_ids = pending_payroll_employee_ids(month_year)
         for emp_id in selected_ids:
+            if emp_id in settled_ids:
+                continue
             try:
                 emp = EmployeesTable.get_item({'EmployeeID': emp_id})
                 if not emp: continue
-                
-                # Get increment percentage
-                increment_percent = float(request.POST.get(f'increment_{emp_id}', '0') or '0')
+
+                block = payroll_run_block(emp, run_month, run_year, get_employee_payslips(emp_id), pending_ids, is_current)
+                if block:
+                    skipped[block] = skipped.get(block, 0) + 1
+                    continue
+
+                # Get increment percentage. Increments apply from the current month only: one
+                # entered on an earlier month would overwrite today's salary when published.
+                increment_percent = float(request.POST.get(f'increment_{emp_id}', '0') or '0') if is_current else 0
                 salary_pa = safe_float(emp.get('SalaryPA'))
                 increment_amount = salary_pa * (increment_percent / 100)
 
@@ -895,32 +1439,22 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
                 bonus_amount = float(request.POST.get(f'bonus_{emp_id}', '0') or '0')
                 bonus_percent = 0
 
-                lop_mode = request.POST.get(f'lop_mode_{emp_id}', 'automatic')
-                if lop_mode == 'manual':
-                    manual_days = safe_float(request.POST.get(f'manual_lop_days_{emp_id}', 0))
-                    
-                    if today.month == 1:
-                        prev_month, prev_year = 12, today.year - 1
-                    else:
-                        prev_month, prev_year = today.month - 1, today.year
-                    
-                    start_date = datetime.date(prev_year, prev_month, 27)
-                    end_date = datetime.date(today.year, today.month, 26)
-                    num_days_period = (end_date - start_date).days + 1
-                    
-                    attendance = {
-                        "total_days": num_days_period,
-                        "paid_days": num_days_period - manual_days,
-                        "lop_days": manual_days
-                    }
-                else:
-                    attendance = get_attendance_summary(emp_id, today.month, today.year)
+                attendance = build_run_attendance(
+                    emp,
+                    request.POST.get(f'lop_mode_{emp_id}', 'automatic'),
+                    request.POST.get(f'manual_lop_days_{emp_id}', 0),
+                    run_month, run_year,
+                )
 
-                payslip_item = process_payroll_logic(emp, attendance, today.month, today.year, increment=increment_amount, bonus=bonus_amount)
-                
+                month_salary = None if is_current else salary_for_month(emp, run_month, run_year, today=today)
+                payslip_item = process_payroll_logic(emp, attendance, run_month, run_year, increment=increment_amount,
+                                                     bonus=bonus_amount, salary_pa=month_salary)
+
                 # Serialize PayslipData
                 serialized_payslip = {k: str(v) if isinstance(v, (Decimal, float)) else v for k, v in payslip_item.items()}
                 serialized_payslip['PaidDays'] = str(attendance.get('paid_days', 0))
+                if not is_current:
+                    serialized_payslip['Backdated'] = True
                 
                 # Bundle data
                 batch_data.append({
@@ -937,9 +1471,12 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
                 print(f"Error bundling payroll for {emp_id}: {e}")
                 traceback.print_exc()
 
+        month_label = payroll_month_label(run_month, run_year)
+        if skipped:
+            messages.warning(request, f"Skipped for {month_label}: " + ", ".join(f"{n} - {reason.lower()}" for reason, n in skipped.items()) + ".")
         if not batch_data:
-            messages.error(request, "Failed to process selected employees.")
-            return redirect('manage_payroll')
+            messages.error(request, f"No payroll was generated for {month_label}." if skipped else "Failed to process selected employees.")
+            return back
         # Create Payroll Approval Request
         import uuid
         request_id = str(uuid.uuid4())
@@ -969,7 +1506,7 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
                     payslip_data = item['PayslipData']
                     attendance = item['Attendance']
                     m_year = item['MonthYear']
-                    final_payslip = {k: Decimal(v) if k in ['NetPay', 'Basic', 'HRA', 'SpecialAllowance', 'PF', 'EmployerPF', 'EmployerEPS', 'EmployerEDLI', 'ESI', 'PT', 'TDS', 'Bonus', 'GrossSalary', 'TotalDeductions', 'AdjustedGross', 'LOPDeduction', 'IncrementAdded', 'BaseSalaryPA', 'NewSalaryPA'] else v for k, v in payslip_data.items()}
+                    final_payslip = {k: Decimal(v) if k in PAYSLIP_DECIMAL_FIELDS else v for k, v in payslip_data.items()}
                     final_payslip.update({
                         'EmployeeID': emp_id,
                         'MonthYear': m_year,
@@ -980,12 +1517,13 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
                         'BonusPercentage': item.get('BonusPercent', '0')
                     })
                     PayslipsTable.put_item(final_payslip)
+                    settle_statutory_arrears(emp_id, final_payslip)
                     count += 1
                 except Exception as e:
                     print(f"Error publishing payslip for {emp_id}: {e}")
 
-            messages.success(request, f"Payroll for {count} employees generated and approved immediately (0 Approval Steps Workflow).")
-            return redirect('manage_payroll')
+            messages.success(request, f"Payroll for {month_label} for {count} employees generated and approved immediately (0 Approval Steps Workflow).")
+            return back
 
         approval_item = {
             'OrgID': org_id,
@@ -998,13 +1536,14 @@ class ManagePayrollView(FeatureRequiredMixin, PayrollRequiredMixin, View):
             'SubmittedAt': get_local_now().isoformat(),
             'BatchData': batch_data,
             'TotalNetPay': str(round(sum(float(b['PayslipData']['NetPay']) for b in batch_data), 2)),
-            'EmployeeCount': len(batch_data)
+            'EmployeeCount': len(batch_data),
+            'Backdated': not is_current,
         }
         
         PayrollApprovalsTable.put_item(approval_item)
         
-        messages.success(request, f"Payroll for {len(batch_data)} employees submitted. Status: {status}")
-        return redirect('manage_payroll')
+        messages.success(request, f"Payroll for {month_label} for {len(batch_data)} employees submitted. Status: {status}")
+        return back
 
 class DownloadPayslipView(FeatureRequiredMixin, LoginRequiredMixin, View):
     required_feature = 'payslips'
@@ -1169,6 +1708,9 @@ class DownloadPayslipView(FeatureRequiredMixin, LoginRequiredMixin, View):
         
         # Professional Tax (only deduction side)
         y = draw_row(p, "", None, "Professional Tax (PT)", record.get('PT', 0), y, False)
+        if float(record.get('PFArrears', 0) or 0) or float(record.get('ESIArrears', 0) or 0):
+            y = draw_row(p, "", None, "PF Arrears", record.get('PFArrears', 0), y, True)
+            y = draw_row(p, "", None, "ESI Arrears", record.get('ESIArrears', 0), y, False)
 
         # Increment Row (Conditional)
         if float(record.get('IncrementAdded', 0)) > 0:
@@ -1405,30 +1947,70 @@ class SetPayrollGenerationDateView(FeatureRequiredMixin, SuperAdminRequiredMixin
         return redirect('payroll_approval_list')
 
 class UpdateESIConfigView(FeatureRequiredMixin, PayrollRequiredMixin, View):
+    """ESI is a percentage of gross wages for employees earning up to the wage ceiling,
+    configured per organization."""
     required_feature = 'payroll'
     def post(self, request):
-        from core.dynamodb_service import SettingsTable
-        esi_amount = request.POST.get('esi_amount', '').strip()
+        from core.dynamodb_service import OrganizationsTable
+        org_id = getattr(request.user, 'org_id', None)
+        if not org_id:
+            messages.error(request, "Organization context missing.")
+            return redirect('manage_payroll')
         try:
-            if esi_amount:
-                amount = float(esi_amount)
-                if amount < 0:
-                    messages.error(request, 'ESI amount cannot be negative.')
-                    return redirect('manage_payroll')
-                SettingsTable.put_item({
-                    'SettingKey': 'Global_ESI_Amount',
-                    'Value': str(amount)
-                })
-                messages.success(request, f'Global ESI Amount updated to ₹{amount}.')
-            else:
-                SettingsTable.delete_item({'SettingKey': 'Global_ESI_Amount'})
-                messages.success(request, 'Global ESI Amount cleared. No ESI will be deducted.')
-        except ValueError:
-            messages.error(request, 'Invalid ESI amount. Please enter a valid number.')
+            employee_rate = Decimal(request.POST.get('esi_employee_percent', '').strip() or str(statutory.ESI_EMPLOYEE_RATE))
+            employer_rate = Decimal(request.POST.get('esi_employer_percent', '').strip() or str(statutory.ESI_EMPLOYER_RATE))
+            ceiling = Decimal(request.POST.get('esi_wage_ceiling', '').strip() or str(statutory.ESI_WAGE_CEILING))
+        except Exception:
+            messages.error(request, 'Invalid ESI settings. Please enter valid numbers.')
+            return redirect('manage_payroll')
+        if employee_rate < 0 or employer_rate < 0 or ceiling < 0:
+            messages.error(request, 'ESI rates and wage ceiling cannot be negative.')
+            return redirect('manage_payroll')
+        try:
+            OrganizationsTable.update_item(
+                Key={'OrgID': org_id},
+                UpdateExpression="SET ESIEnabled = :en, ESIEmployeePercent = :ee, ESIEmployerPercent = :er, ESIWageCeiling = :c",
+                ExpressionAttributeValues={
+                    ':en': request.POST.get('esi_enabled') == 'on',
+                    ':ee': employee_rate,
+                    ':er': employer_rate,
+                    ':c': ceiling,
+                }
+            )
+            messages.success(request, 'ESI settings updated.')
         except Exception as e:
             messages.error(request, f'Failed to update ESI configuration: {e}')
-        
+
         return redirect('manage_payroll')
+
+
+class PayrollPreviewView(FeatureRequiredMixin, PayrollRequiredMixin, View):
+    """Recalculates one row of the payroll run table as HR edits increment, bonus or LOP,
+    using the same engine as the actual run."""
+    required_feature = 'payroll'
+    def post(self, request):
+        from django.http import JsonResponse
+        emp_id = request.POST.get('emp_id', '')
+        emp = EmployeesTable.get_item({'EmployeeID': emp_id})
+        if not emp:
+            return JsonResponse({'error': 'Employee not found'}, status=404)
+        today = get_local_date()
+        selected = parse_payroll_month(request.POST.get('payroll_month'), today)
+        if selected is None:
+            return JsonResponse({'error': 'Invalid payroll month'}, status=400)
+        run_month, run_year = selected
+        is_current = (run_month, run_year) == (today.month, today.year)
+        increment_percent = safe_float(request.POST.get('increment_percent')) if is_current else 0
+        increment_amount = safe_float(emp.get('SalaryPA')) * (increment_percent / 100)
+        bonus_amount = safe_float(request.POST.get('bonus'))
+        attendance = build_run_attendance(emp, request.POST.get('lop_mode', 'automatic'),
+                                          request.POST.get('manual_lop_days', 0), run_month, run_year)
+        month_salary = None if is_current else salary_for_month(emp, run_month, run_year, today=today)
+        result = process_payroll_logic(emp, attendance, run_month, run_year,
+                                       increment=increment_amount, bonus=bonus_amount, salary_pa=month_salary)
+        data = {k: float(v) for k, v in result.items() if isinstance(v, Decimal)}
+        data['LOPDays'] = attendance.get('lop_days', 0)
+        return JsonResponse(data)
 
 class ProcessPayrollApprovalView(FeatureRequiredMixin, LoginRequiredMixin, View):
     required_feature = 'payroll'
@@ -1508,9 +2090,15 @@ class ProcessPayrollApprovalView(FeatureRequiredMixin, LoginRequiredMixin, View)
                     payslip_data = item['PayslipData']
                     attendance = item['Attendance']
                     month_year = item['MonthYear']
-                    
+
+                    # An earlier month is closed once its payslip exists; don't publish (or pay) it twice
+                    if payslip_data.get('Backdated') and PayslipsTable.get_item({'EmployeeID': emp_id, 'MonthYear': month_year}):
+                        print(f"Skipping {emp_id} {month_year}: payslip already published")
+                        error_count += 1
+                        continue
+
                     # 1. Create Payslip Record
-                    final_payslip = {k: Decimal(v) if k in ['NetPay', 'Basic', 'HRA', 'SpecialAllowance', 'PF', 'EmployerPF', 'EmployerEPS', 'EmployerEDLI', 'ESI', 'PT', 'TDS', 'Bonus', 'GrossSalary', 'TotalDeductions', 'AdjustedGross', 'LOPDeduction', 'IncrementAdded', 'BaseSalaryPA', 'NewSalaryPA'] else v for k, v in payslip_data.items()}
+                    final_payslip = {k: Decimal(v) if k in PAYSLIP_DECIMAL_FIELDS else v for k, v in payslip_data.items()}
                     final_payslip.update({
                         'EmployeeID': emp_id,
                         'MonthYear': month_year,
@@ -1524,6 +2112,7 @@ class ProcessPayrollApprovalView(FeatureRequiredMixin, LoginRequiredMixin, View)
                         'ReleaseStatus': release_status
                     })
                     PayslipsTable.put_item(final_payslip)
+                    settle_statutory_arrears(emp_id, final_payslip)
                     
                     # 2. Update Employee (SalaryPA, PF_Balance)
                     emp = EmployeesTable.get_item({'EmployeeID': emp_id})
@@ -1533,9 +2122,13 @@ class ProcessPayrollApprovalView(FeatureRequiredMixin, LoginRequiredMixin, View)
                             curr_bal = float(emp.get('PF_Balance', 0))
                             emp['PF_Balance'] = str(round(curr_bal + pf_deduction, 2))
                         
-                        # NewSalaryPA from payslip_data
-                        if payslip_data.get('NewSalaryPA'):
-                            emp['SalaryPA'] = payslip_data['NewSalaryPA']
+                        # An increment in the run becomes the salary from that month on. Other payslips
+                        # leave it alone: a backdated one carries the older salary it was paid on.
+                        if payslip_data.get('NewSalaryPA') and safe_float(payslip_data.get('IncrementAdded')) > 0 \
+                                and not payslip_data.get('Backdated'):
+                            from core.utils import record_salary_revision
+                            m, y = _month_year_parts(month_year)
+                            record_salary_revision(emp, payslip_data['NewSalaryPA'], datetime.date(y, m, 1), 'Payroll increment')
                             
                         EmployeesTable.put_item(emp)
                         
@@ -1725,8 +2318,10 @@ class HistoricalPayrollView(FeatureRequiredMixin, LoginRequiredMixin, TemplateVi
         return context
 
 
-class ManagePayrollConfigView(LoginRequiredMixin, RoleRequiredMixin, View):
-    allowed_roles = ['Super admin', 'HR ADMIN', 'Platform Admin']
+class ManagePayrollConfigView(FeatureRequiredMixin, LoginRequiredMixin, RoleRequiredMixin, View):
+    required_feature = 'flexible_industry_payroll'
+    allowed_roles = ['Super admin', 'HR ADMIN', 'HR', 'Platform Admin']
+    allowed_permissions = ['payroll_access']
 
     def get(self, request):
         from core.dynamodb_service import OrganizationsTable
@@ -1789,3 +2384,275 @@ class ManagePayrollConfigView(LoginRequiredMixin, RoleRequiredMixin, View):
 
         return redirect('manage_payroll_config')
 
+
+
+# ---------------------------------------------------------------------------
+# Full and final settlements
+# ---------------------------------------------------------------------------
+def payroll_employees():
+    """Employees payroll is run for: everyone except the org's Super admin."""
+    super_admin_users = {u.get('UserID') for u in UsersTable.scan() if u.get('Role') == 'Super admin'}
+    return [e for e in EmployeesTable.scan() if e.get('UserID') not in super_admin_users or not e.get('UserID')]
+
+
+def settled_employee_ids():
+    """Employees whose full and final settlement has been paid. They're no longer in monthly payroll."""
+    from core.dynamodb_service import ResignationsTable
+    try:
+        return {r['EmployeeID'] for r in ResignationsTable.scan()
+                if (r.get('Settlement') or {}).get('Status') == 'Paid'}
+    except Exception as e:
+        print(f"Error loading settled employees: {e}")
+        return set()
+
+
+class FinalSettlementsView(FeatureRequiredMixin, PayrollRequiredMixin, TemplateView):
+    """Every exit that needs a full and final settlement, with its two-working-day deadline."""
+    required_feature = 'payroll'
+    template_name = 'payroll/final_settlements.html'
+
+    def get_context_data(self, **kwargs):
+        from core.dynamodb_service import ResignationsTable
+        from payroll.settlement import EXIT_STATUSES, settlement_due_date, _date
+        context = super().get_context_data(**kwargs)
+        today = get_local_date()
+        emp_map = {e['EmployeeID']: e for e in EmployeesTable.scan() if e.get('EmployeeID')}
+
+        rows = []
+        for r in ResignationsTable.scan():
+            if r.get('Status') not in EXIT_STATUSES:
+                continue
+            emp = emp_map.get(r.get('EmployeeID'))
+            lwd = _date(r.get('LastWorkingDay'))
+            if not emp or not lwd:
+                continue
+            settlement = r.get('Settlement') or {}
+            due = _date(settlement.get('DueDate')) or settlement_due_date(lwd)
+            status = settlement.get('Status') or 'Not started'
+            rows.append({
+                'EmployeeID': r['EmployeeID'],
+                'Name': f"{emp.get('FirstName', '')} {emp.get('LastName', '')}".strip() or r['EmployeeID'],
+                'Department': emp.get('Department', ''),
+                'ExitType': r.get('ExitType') or 'Resignation',
+                'LastWorkingDay': lwd,
+                'DueDate': due,
+                'Status': status,
+                'Overdue': status != 'Paid' and today > due,
+                'NetPayable': (settlement.get('Figures') or {}).get('net_payable'),
+                'PaidOn': settlement.get('PaidOn'),
+            })
+        rows.sort(key=lambda x: (x['Status'] == 'Paid', x['DueDate']))
+        context['settlements'] = rows
+        context['overdue_count'] = sum(1 for r in rows if r['Overdue'])
+        context['open_count'] = sum(1 for r in rows if r['Status'] != 'Paid')
+        return context
+
+
+class FinalSettlementView(FeatureRequiredMixin, PayrollRequiredMixin, View):
+    required_feature = 'payroll'
+
+    def _load(self, emp_id):
+        from core.dynamodb_service import ResignationsTable
+        from payroll.settlement import EXIT_STATUSES
+        record = ResignationsTable.get_item({'EmployeeID': emp_id})
+        employee = EmployeesTable.get_item({'EmployeeID': emp_id})
+        if not record or not employee or record.get('Status') not in EXIT_STATUSES:
+            return None, None
+        return employee, record
+
+    def _render(self, request, employee, record, figures):
+        from payroll.settlement import _date
+        settlement = record.get('Settlement') or {}
+        due = _date(figures.get('due_date'))
+        is_paid = settlement.get('Status') == 'Paid'
+        return render(request, 'payroll/final_settlement.html', {
+            'employee': employee,
+            'employee_name': f"{employee.get('FirstName', '')} {employee.get('LastName', '')}".strip(),
+            'record': record,
+            'settlement': settlement,
+            'figures': figures,
+            'inputs': figures.get('inputs', {}),
+            'is_paid': is_paid,
+            'due_date': due,
+            'overdue': not is_paid and due and get_local_date() > due,
+            'org_name': get_org_name(org_id=employee.get('OrgID')),
+            'today': get_local_date().isoformat(),
+        })
+
+    def get(self, request, emp_id):
+        from payroll.settlement import compute_final_settlement
+        employee, record = self._load(emp_id)
+        if not employee:
+            messages.error(request, "No resignation or termination is on record for this employee.")
+            return redirect('final_settlements')
+        settlement = record.get('Settlement') or {}
+        if settlement.get('Status') == 'Paid':
+            figures = settlement.get('Figures') or {}
+        else:
+            figures = compute_final_settlement(employee, record, settlement.get('Inputs'))
+        return self._render(request, employee, record, figures)
+
+    def post(self, request, emp_id):
+        from core.dynamodb_service import ResignationsTable
+        from payroll.settlement import compute_final_settlement, parse_inputs
+        employee, record = self._load(emp_id)
+        if not employee:
+            messages.error(request, "No resignation or termination is on record for this employee.")
+            return redirect('final_settlements')
+        if (record.get('Settlement') or {}).get('Status') == 'Paid':
+            messages.error(request, "This settlement has already been paid and can't be changed.")
+            return redirect('final_settlement', emp_id=emp_id)
+
+        action = request.POST.get('action', 'recalculate')
+        figures = compute_final_settlement(employee, record, parse_inputs(request.POST))
+        if action == 'recalculate':
+            return self._render(request, employee, record, figures)
+
+        now = get_local_now()
+        settlement = {
+            'Status': 'Draft',
+            'Inputs': figures['inputs'],
+            'Figures': figures,
+            'DueDate': figures['due_date'],
+            'SavedBy': request.user.employee_id,
+            'SavedAt': now.isoformat(),
+        }
+        if action == 'mark_paid':
+            paid_on = request.POST.get('paid_on', '').strip() or get_local_date().isoformat()
+            settlement.update({
+                'Status': 'Paid',
+                'PaidOn': paid_on,
+                'PaymentReference': request.POST.get('payment_reference', '').strip(),
+                'PaidBy': request.user.employee_id,
+            })
+        ResignationsTable.update_item(
+            Key={'EmployeeID': emp_id},
+            UpdateExpression="SET Settlement = :s",
+            ExpressionAttributeValues={':s': settlement},
+        )
+
+        if action != 'mark_paid':
+            messages.success(request, "Settlement saved as a draft.")
+            return redirect('final_settlement', emp_id=emp_id)
+
+        # Encashed leave is paid out, so the balance goes to zero
+        if safe_float(figures['inputs'].get('leave_days')) > 0:
+            EmployeesTable.update_item(
+                Key={'EmployeeID': emp_id},
+                UpdateExpression="SET Balance_PL = :pl",
+                ExpressionAttributeValues={':pl': '0.0'},
+            )
+        emp_name = f"{employee.get('FirstName', '')} {employee.get('LastName', '')}".strip() or emp_id
+        lines = "\n".join(f"- {k}: INR {v:,.2f}" for k, v in figures['earnings'].items() if v) or "- None"
+        deductions = "\n".join(f"- {k}: INR {v:,.2f}" for k, v in figures['deductions'].items() if v) or "- None"
+        send_notification(
+            employee_id=emp_id,
+            title="Full and Final Settlement Paid",
+            message=f"Your full and final settlement of INR {figures['net_payable']:,.2f} has been paid.",
+            n_type='Payroll',
+            icon='fa-file-invoice-dollar',
+            color='success',
+            email_subject="Your Full and Final Settlement",
+            email_body=(
+                f"Hi {emp_name},\n\n"
+                f"Your full and final settlement has been paid on {settlement['PaidOn']}.\n\n"
+                f"Earnings:\n{lines}\n\nDeductions:\n{deductions}\n\n"
+                f"Net amount paid: INR {figures['net_payable']:,.2f}\n\n"
+                f"Best regards,\n{get_org_name(org_id=employee.get('OrgID'))} HR Team"
+            ),
+        )
+        messages.success(request, f"Full and final settlement for {emp_name} marked as paid.")
+        return redirect('final_settlement', emp_id=emp_id)
+
+
+# ---------------------------------------------------------------------------
+# Statutory arrears
+# ---------------------------------------------------------------------------
+class StatutoryArrearsView(FeatureRequiredMixin, PayrollRequiredMixin, View):
+    """Recalculates PF and ESI for months already paid (by default since the Labour Codes took
+    effect) and lets HR carry the differences into the next payroll run."""
+    required_feature = 'payroll'
+
+    def _from_month(self, request):
+        raw = (request.POST.get('from') or request.GET.get('from') or '').strip()
+        try:
+            dt = datetime.datetime.strptime(raw, '%Y-%m')
+            return dt.month, dt.year
+        except ValueError:
+            return statutory.LABOUR_CODE_START.month, statutory.LABOUR_CODE_START.year
+
+    def _arrears(self, employee, from_month, from_year, org_rec):
+        today = get_local_date()
+        return compute_statutory_arrears(employee, get_employee_payslips(employee['EmployeeID']),
+                                         from_month, from_year, today.month, today.year, org_rec)
+
+    def get(self, request):
+        from_month, from_year = self._from_month(request)
+        org_rec = None
+        if getattr(request.user, 'org_id', None):
+            from core.dynamodb_service import OrganizationsTable
+            org_rec = OrganizationsTable.get_item({'OrgID': request.user.org_id}) or {}
+
+        rows = []
+        for emp in payroll_employees():
+            if not emp.get('EmployeeID'):
+                continue
+            arrears = self._arrears(emp, from_month, from_year, org_rec)
+            pending = emp.get('PendingStatutoryArrears')
+            if not arrears['Months'] and not pending:
+                continue
+            totals = arrears['Totals']
+            rows.append({
+                'EmployeeID': emp['EmployeeID'],
+                'Name': f"{emp.get('FirstName', '')} {emp.get('LastName', '')}".strip(),
+                'Months': sorted(arrears['Months'].keys(), key=_month_sort_key),
+                'PF': totals.get('PF', 0),
+                'ESI': totals.get('ESI', 0),
+                'EmployerPF': round(sum(totals.get(f, 0) for f in ['EmployerPF', 'EmployerEPS', 'EmployerEDLI']), 2),
+                'EmployerESI': totals.get('EmployerESI', 0),
+                'EmployeeTotal': round(totals.get('PF', 0) + totals.get('ESI', 0), 2),
+                'Pending': bool(pending),
+                'PendingTotal': round(sum(safe_float((pending or {}).get('Totals', {}).get(f)) for f in ARREARS_EMPLOYEE_FIELDS), 2),
+            })
+        rows.sort(key=lambda r: r['Name'].lower())
+        return render(request, 'payroll/arrears.html', {
+            'rows': rows,
+            'from_value': f"{from_year}-{from_month:02d}",
+            'labour_code_start': statutory.LABOUR_CODE_START,
+        })
+
+    def post(self, request):
+        from_month, from_year = self._from_month(request)
+        action = request.POST.get('action')
+        selected = request.POST.getlist('selected_employees')
+        if not selected:
+            messages.warning(request, "No employees were selected.")
+            return redirect(f"{reverse_lazy('statutory_arrears')}?from={from_year}-{from_month:02d}")
+
+        count = 0
+        for emp_id in selected:
+            emp = EmployeesTable.get_item({'EmployeeID': emp_id})
+            if not emp:
+                continue
+            if action == 'clear':
+                EmployeesTable.update_item(Key={'EmployeeID': emp_id}, UpdateExpression="REMOVE PendingStatutoryArrears")
+                count += 1
+                continue
+            arrears = self._arrears(emp, from_month, from_year, None)
+            if not arrears['Months']:
+                continue
+            pending = _plain_arrears(arrears)
+            pending['From'] = f"{from_year}-{from_month:02d}"
+            pending['ComputedAt'] = get_local_now().isoformat()
+            EmployeesTable.update_item(
+                Key={'EmployeeID': emp_id},
+                UpdateExpression="SET PendingStatutoryArrears = :a",
+                ExpressionAttributeValues={':a': pending},
+            )
+            count += 1
+
+        if action == 'clear':
+            messages.success(request, f"Cleared pending arrears for {count} employee{'s' if count != 1 else ''}.")
+        else:
+            messages.success(request, f"Arrears for {count} employee{'s' if count != 1 else ''} will be settled in the next payroll run.")
+        return redirect(f"{reverse_lazy('statutory_arrears')}?from={from_year}-{from_month:02d}")

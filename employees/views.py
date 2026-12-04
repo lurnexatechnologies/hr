@@ -5,13 +5,14 @@ from django.core.mail import send_mail
 from django.conf import settings
 from django.views import View
 from django.views.generic import TemplateView
-from auth_custom.mixins import LoginRequiredMixin, HRRequiredMixin, HRAdminOnlyMixin, ApprovedOnboardingMixin, FeatureRequiredMixin
+from auth_custom.mixins import LoginRequiredMixin, HRRequiredMixin, EmployeeReadRequiredMixin, HRAdminOnlyMixin, ApprovedOnboardingMixin, FeatureRequiredMixin
 from core.dynamodb_service import (
     EmployeesTable, UsersTable, ReportingHierarchyTable, OnboardingTokensTable,
     LeaveRequestsTable, AttendanceTable, PayslipsTable, ExpensesTable,
     ResignationsTable, LoginHistoryTable, NotificationsTable, DepartmentsTable
 )
-from core.utils import save_uploaded_file, send_notification, safe_float, get_local_date, get_local_now
+from core.utils import save_uploaded_file, send_notification, safe_float, get_local_date, get_local_now, NOTICE_PERIOD_STATUSES, get_termination_block_reason
+from payroll.statutory import PT_STATE_CHOICES
 import uuid
 import bcrypt
 import datetime
@@ -80,7 +81,7 @@ def get_departments_list(org_id):
     except Exception:
         return []
 
-class EmployeeDirectoryView(FeatureRequiredMixin, HRRequiredMixin, ApprovedOnboardingMixin, TemplateView):
+class EmployeeDirectoryView(FeatureRequiredMixin, EmployeeReadRequiredMixin, ApprovedOnboardingMixin, TemplateView):
     required_feature = 'employee_directory'
     template_name = 'employees/directory.html'
 
@@ -119,7 +120,7 @@ class EmployeeDirectoryView(FeatureRequiredMixin, HRRequiredMixin, ApprovedOnboa
             # Filters: Resignation status
             if status in ['Resigned', 'Pending Review', 'Rejected', 'Pending']:
                 is_active_view = False
-            elif status == 'Accepted Resignation' and lwd_str:
+            elif status in NOTICE_PERIOD_STATUSES and lwd_str:
                 try:
                     lwd = datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date()
                     if today > lwd:
@@ -335,7 +336,7 @@ class EmployeeDirectoryView(FeatureRequiredMixin, HRRequiredMixin, ApprovedOnboa
         context['query'] = self.request.GET.get('q', '')
         return context
 
-class ExEmployeeDirectoryView(FeatureRequiredMixin, HRRequiredMixin, ApprovedOnboardingMixin, TemplateView):
+class ExEmployeeDirectoryView(FeatureRequiredMixin, EmployeeReadRequiredMixin, ApprovedOnboardingMixin, TemplateView):
     required_feature = 'alumni_management'
     template_name = 'employees/ex_directory.html'
 
@@ -357,7 +358,7 @@ class ExEmployeeDirectoryView(FeatureRequiredMixin, HRRequiredMixin, ApprovedOnb
             is_ex = False
             if status == 'Resigned':
                 is_ex = True
-            elif status == 'Accepted Resignation' and lwd_str:
+            elif status in NOTICE_PERIOD_STATUSES and lwd_str:
                 try:
                     lwd = datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date()
                     if today > lwd:
@@ -366,6 +367,7 @@ class ExEmployeeDirectoryView(FeatureRequiredMixin, HRRequiredMixin, ApprovedOnb
                     pass
             
             if is_ex:
+                emp['ExitLabel'] = 'Terminated' if status == 'Terminated' else 'Resigned'
                 ex_employees.append(emp)
         
         query = self.request.GET.get('q', '').strip().lower()
@@ -439,7 +441,7 @@ class MyTeamView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
                     if not is_gone:
                         if status in ['Resigned', 'Pending Review', 'Rejected', 'Pending']:
                             is_gone = True
-                        elif status == 'Accepted Resignation' and lwd_str:
+                        elif status in NOTICE_PERIOD_STATUSES and lwd_str:
                             try:
                                 lwd = datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date()
                                 if today > lwd:
@@ -508,8 +510,10 @@ class EmployeeProfileView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnbo
             messages.error(request, "Super admin does not have a personal employee profile.")
             return redirect('index')
 
-        # 2. Authorization: HR and Super admin see all, others see only self
-        if request.user.role not in ['HR ADMIN', 'Super admin'] and request.user.employee_id != emp_id:
+        # 2. Authorization: HR, Super admin, or users with employee_read / employee_write see all; others see only self
+        user_perms = getattr(request.user, 'permissions', []) or []
+        has_emp_read = ('employee_read' in user_perms or 'employee_write' in user_perms)
+        if request.user.role not in ['HR ADMIN', 'HR', 'Super admin'] and not has_emp_read and request.user.employee_id != emp_id:
             messages.error(request, "Access Denied: You are not authorized to view this profile.")
             return redirect('employee_profile', emp_id=request.user.employee_id)
 
@@ -525,17 +529,21 @@ class EmployeeProfileView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnbo
 
         # Edit Authorization Rules:
         # 1. Super admin can edit everyone.
-        # 2. HR Admin can edit everyone EXCEPT:
-        #    - Themselves (self-profile edit blocked for HR Admin)
-        #    - Other HR Admins (only Super Admin can edit HR Admin profiles)
+        # 2. HR Admin or delegated employee_write users can edit everyone EXCEPT self, HR Admins, and Super Admin.
         can_edit = False
         if request.user.role == 'Super admin':
             can_edit = True
-        elif request.user.role == 'HR ADMIN':
-            if emp_id != request.user.employee_id and system_role != 'HR ADMIN':
+        elif request.user.role in ['HR ADMIN', 'HR'] or 'employee_write' in user_perms:
+            if emp_id != request.user.employee_id and system_role not in ['HR ADMIN', 'HR', 'Super admin']:
                 can_edit = True
         
         is_active = user_record.get('IsActive', True) if user_record else True
+
+        can_terminate = (
+            request.user.role in ['HR ADMIN', 'HR', 'Super admin']
+            and 'resignation_workflow' in (getattr(request.user, 'features', None) or ['resignation_workflow'])
+            and get_termination_block_reason(request.user, employee, system_role) is None
+        )
 
         # Fetch Leave Balances for HR to adjust
         existing_leaves = LeaveRequestsTable.query(
@@ -575,6 +583,7 @@ class EmployeeProfileView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnbo
         return self.render_to_response({
             'employee': employee,
             'can_edit': can_edit,
+            'can_terminate': can_terminate,
             'is_active': is_active,
             'system_role': user_record.get('Role', 'Employee') if user_record else 'Employee',
             'balance_pl': balance_pl,
@@ -633,6 +642,7 @@ class AddEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
         
         org_id = getattr(request.user, 'org_id', None)
         industry_type = 'SOFTWARE_IT'
+        org_item = None
         if org_id:
             try:
                 from core.dynamodb_service import OrganizationsTable
@@ -643,20 +653,14 @@ class AddEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
                 pass
 
         from core.industry_templates import get_industry_profile
+        from core.utils import build_org_roles_dict
         industry_profile = get_industry_profile(industry_type)
-
-        custom_roles = {}
-        if org_id:
-            try:
-                from core.dynamodb_service import OrganizationsTable
-                org_item = OrganizationsTable.get_item({'OrgID': org_id})
-                if org_item:
-                    custom_roles = org_item.get('CustomRoles', {}) or {}
-            except Exception:
-                pass
-
-        if not custom_roles and industry_profile and 'default_roles' in industry_profile:
-            custom_roles = industry_profile['default_roles']
+        all_roles = build_org_roles_dict(org_item)
+        is_super_admin = getattr(request.user, 'role', '') == 'Super admin'
+        custom_roles = {
+            r_name: r_cfg for r_name, r_cfg in all_roles.items()
+            if r_name != 'Super admin' and (is_super_admin or r_name != 'HR ADMIN')
+        }
 
         return render(request, 'employees/add_employee.html', {
             'managers': managers,
@@ -953,30 +957,37 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
         user_record = next((u for u in UsersTable.scan() if u.get('EmployeeID') == emp_id), None)
         system_role = user_record.get('Role', 'Employee') if user_record else 'Employee'
         
-        # Enforcement: HR Admins cannot edit self or other HR Admins
-        if request.user.role == 'HR ADMIN':
-            if emp_id == request.user.employee_id or system_role == 'HR ADMIN':
+        # Enforcement: Non-Super-Admins cannot edit self, HR Admins, or Super Admin
+        if request.user.role != 'Super admin':
+            if emp_id == request.user.employee_id or system_role in ['HR ADMIN', 'HR', 'Super admin']:
                 messages.error(request, "Access Denied: Only Super Admin can modify HR Admin profiles.")
                 return redirect('employee_profile', emp_id=emp_id)
 
         managers = get_managers_list(for_role=system_role, org_id=getattr(request.user, 'org_id', None), exclude_emp_id=emp_id)
-        user_permissions = user_record.get('Permissions', []) if user_record else []
-        
         departments = get_departments_list(request.user.org_id)
         industry_profile = {}
+        org_item = None
         if request.user.org_id:
             try:
                 from core.dynamodb_service import OrganizationsTable
                 from core.industry_templates import get_industry_profile
                 org_item = OrganizationsTable.get_item({'OrgID': request.user.org_id})
                 if org_item:
-                    custom_roles = org_item.get('CustomRoles', {}) or {}
                     ind_type = org_item.get('IndustryType', 'SOFTWARE_IT')
                     industry_profile = get_industry_profile(ind_type)
-                    if not custom_roles:
-                        custom_roles = industry_profile.get('default_roles', {}) if industry_profile else {}
             except Exception:
                 pass
+
+        from core.utils import build_org_roles_dict, AVAILABLE_SYSTEM_PERMISSIONS
+        from auth_custom.middleware import get_user_permissions
+        all_roles = build_org_roles_dict(org_item)
+        is_super_admin = getattr(request.user, 'role', '') == 'Super admin'
+        custom_roles = {
+            r_name: r_cfg for r_name, r_cfg in all_roles.items()
+            if (r_name != 'Super admin' or system_role == 'Super admin')
+            and (is_super_admin or r_name != 'HR ADMIN' or system_role == 'HR ADMIN')
+        }
+        user_permissions = get_user_permissions(user_record, org_item) if user_record else []
 
         return render(request, 'employees/edit_employee.html', {
             'employee': employee,
@@ -984,9 +995,11 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
             'managers': managers,
             'current_manager_id': current_manager_id,
             'user_permissions': user_permissions,
+            'available_permissions': AVAILABLE_SYSTEM_PERMISSIONS,
             'departments': departments,
             'custom_roles': custom_roles,
-            'industry_profile': industry_profile
+            'industry_profile': industry_profile,
+            'pt_state_choices': PT_STATE_CHOICES,
         })
 
     def post(self, request, emp_id):
@@ -998,10 +1011,9 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
             if system_role != 'HR ADMIN':
                 messages.error(request, "Super admin can only modify HR Admin profiles.")
                 return redirect('employee_profile', emp_id=emp_id)
-        
-        # HR Admin edit rules:
-        elif request.user.role == 'HR ADMIN':
-            if emp_id == request.user.employee_id or system_role == 'HR ADMIN':
+        # HR Admin / delegated employee_write edit rules:
+        else:
+            if emp_id == request.user.employee_id or system_role in ['HR ADMIN', 'HR', 'Super admin']:
                 messages.error(request, "Access Denied: Only Super Admin can modify HR Admin profiles.")
                 return redirect('employee_profile', emp_id=emp_id)
 
@@ -1053,6 +1065,8 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
             'UANNumber': request.POST.get('uan_number'),
             'AadharNumber': request.POST.get('aadhar_number', '').strip(),
             'PanNumber': request.POST.get('pan_number', '').strip().upper(),
+            'TaxRegime': request.POST.get('tax_regime') if request.POST.get('tax_regime') in ('New Regime', 'Old Regime') else '',
+            'WorkState': request.POST.get('work_state') if request.POST.get('work_state') in PT_STATE_CHOICES else '',
         }
 
         # Extract dynamic industry custom fields
@@ -1144,6 +1158,11 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
                 messages.error(request, f"Phone number {new_phone} is already registered to another employee.")
                 return redirect('edit_employee', emp_id=emp_id)
 
+        # A salary edited here takes effect today; earlier months' payroll keeps the old one
+        if update_data.get('SalaryPA') is not None:
+            from core.utils import record_salary_revision
+            record_salary_revision(employee, update_data['SalaryPA'], get_local_date(), 'Employee record edited')
+
         if new_emp_id and new_emp_id != emp_id:
             # 1. Migrate Employee Table (Copy then Delete)
             new_employee = employee.copy()
@@ -1162,15 +1181,31 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
                     user['Email'] = update_data.get('Email')
                     user['Role'] = request.POST.get('role')
                     
-                    # Update permissions override
-                    perms = user.get('Permissions', [])
-                    if not isinstance(perms, list): perms = []
-                    if getattr(request.user, 'role', '') == 'Super admin':
-                        if request.POST.get('payroll_access') == 'on':
-                            if 'payroll_access' not in perms: perms.append('payroll_access')
-                        else:
-                            if 'payroll_access' in perms: perms.remove('payroll_access')
-                    user['Permissions'] = perms
+                    # Update permissions override when submitted from the Edit Employee form
+                    if request.POST.get('permissions_section_present') == '1':
+                        from core.utils import build_org_roles_dict, AVAILABLE_SYSTEM_PERMISSIONS
+                        from core.dynamodb_service import OrganizationsTable
+                        org_obj = OrganizationsTable.get_item({'OrgID': user.get('OrgID')}) if user.get('OrgID') else {}
+                        all_roles = build_org_roles_dict(org_obj)
+                        valid_codes = {c for c, _ in AVAILABLE_SYSTEM_PERMISSIONS}
+                        selected_perms = [p for p in request.POST.getlist('user_permissions') if p in valid_codes]
+                        role_default_perms = set((all_roles.get(user['Role']) or {}).get('Permissions') or [])
+                        if user['Role'] in ('HR ADMIN', 'HR'):
+                            if not (org_obj or {}).get('PayrollManagerUserID'):
+                                role_default_perms.add('payroll_access')
+                            if not (org_obj or {}).get('PFManagerUserID'):
+                                role_default_perms.add('pf_access')
+                        user['Permissions'] = selected_perms
+                        user['PermissionsRevoked'] = list(role_default_perms - set(selected_perms))
+                    else:
+                        perms = user.get('Permissions', [])
+                        if not isinstance(perms, list): perms = []
+                        if getattr(request.user, 'role', '') == 'Super admin':
+                            if request.POST.get('payroll_access') == 'on':
+                                if 'payroll_access' not in perms: perms.append('payroll_access')
+                            elif 'payroll_access' in request.POST:
+                                if 'payroll_access' in perms: perms.remove('payroll_access')
+                        user['Permissions'] = perms
                     
                     UsersTable.put_item(user)
 
@@ -1245,15 +1280,31 @@ class EditEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
                     user['Email'] = update_data.get('Email')
                     user['Role'] = request.POST.get('role')
                     
-                    # Update permissions override
-                    perms = user.get('Permissions', [])
-                    if not isinstance(perms, list): perms = []
-                    if getattr(request.user, 'role', '') == 'Super admin':
-                        if request.POST.get('payroll_access') == 'on':
-                            if 'payroll_access' not in perms: perms.append('payroll_access')
-                        else:
-                            if 'payroll_access' in perms: perms.remove('payroll_access')
-                    user['Permissions'] = perms
+                    # Update permissions override when submitted from the Edit Employee form
+                    if request.POST.get('permissions_section_present') == '1':
+                        from core.utils import build_org_roles_dict, AVAILABLE_SYSTEM_PERMISSIONS
+                        from core.dynamodb_service import OrganizationsTable
+                        org_obj = OrganizationsTable.get_item({'OrgID': user.get('OrgID')}) if user.get('OrgID') else {}
+                        all_roles = build_org_roles_dict(org_obj)
+                        valid_codes = {c for c, _ in AVAILABLE_SYSTEM_PERMISSIONS}
+                        selected_perms = [p for p in request.POST.getlist('user_permissions') if p in valid_codes]
+                        role_default_perms = set((all_roles.get(user['Role']) or {}).get('Permissions') or [])
+                        if user['Role'] in ('HR ADMIN', 'HR'):
+                            if not (org_obj or {}).get('PayrollManagerUserID'):
+                                role_default_perms.add('payroll_access')
+                            if not (org_obj or {}).get('PFManagerUserID'):
+                                role_default_perms.add('pf_access')
+                        user['Permissions'] = selected_perms
+                        user['PermissionsRevoked'] = list(role_default_perms - set(selected_perms))
+                    else:
+                        perms = user.get('Permissions', [])
+                        if not isinstance(perms, list): perms = []
+                        if getattr(request.user, 'role', '') == 'Super admin':
+                            if request.POST.get('payroll_access') == 'on':
+                                if 'payroll_access' not in perms: perms.append('payroll_access')
+                            elif 'payroll_access' in request.POST:
+                                if 'payroll_access' in perms: perms.remove('payroll_access')
+                        user['Permissions'] = perms
                     
                     UsersTable.put_item(user)
 
@@ -1515,11 +1566,23 @@ class GenerateOnboardingLinkView(FeatureRequiredMixin, HRRequiredMixin, View):
             messages.warning(request, "Onboarding link generated! However, email delivery failed due to email server credentials issue. Please copy and share the link below directly with the employee.")
 
         departments = get_departments_list(request.user.org_id)
+        from core.industry_templates import get_industry_profile
+        from core.utils import build_org_roles_dict
+        org_obj = OrganizationsTable.get_item({'OrgID': org_id}) if org_id else None
+        ind_profile = get_industry_profile((org_obj or {}).get('IndustryType', 'SOFTWARE_IT'))
+        all_roles = build_org_roles_dict(org_obj)
+        is_super_admin = getattr(request.user, 'role', '') == 'Super admin'
+        custom_roles = {
+            r_name: r_cfg for r_name, r_cfg in all_roles.items()
+            if r_name != 'Super admin' and (is_super_admin or r_name != 'HR ADMIN')
+        }
         return render(request, 'employees/add_employee.html', {
             'onboarding_link': link,
             'target_email': target_email,
-            'managers': get_managers_list(),
-            'departments': departments
+            'managers': get_managers_list(org_id=org_id),
+            'departments': departments,
+            'industry_profile': ind_profile,
+            'custom_roles': custom_roles,
         })
 class SelfOnboardingView(View):
     def get(self, request, token):
@@ -2146,10 +2209,21 @@ class ToggleActiveStatusView(FeatureRequiredMixin, HRRequiredMixin, View):
                 
                 # If they were resigned or have a past LWD, reset to Approved and clear LWD
                 # This prevents the login auto-deactivation from triggering.
-                if status in ['Resigned', 'Accepted Resignation'] or is_past_lwd:
+                if status in ['Resigned', 'Accepted Resignation', 'Terminated'] or is_past_lwd:
                     update_expr += ", OnboardingStatus = :s, LastWorkingDate = :lwd"
                     expr_vals[':s'] = 'Approved'
                     expr_vals[':lwd'] = None
+
+                # Reactivating a terminated employee rescinds the termination
+                if status == 'Terminated':
+                    exit_record = ResignationsTable.get_item({'EmployeeID': emp_id})
+                    if exit_record and exit_record.get('ExitType') == 'Termination' and exit_record.get('Status') == 'Terminated':
+                        ResignationsTable.update_item(
+                            Key={'EmployeeID': emp_id},
+                            UpdateExpression="SET #s = :s, RevokedBy = :by, RevokedOn = :on",
+                            ExpressionAttributeNames={'#s': 'Status'},
+                            ExpressionAttributeValues={':s': 'Termination Revoked', ':by': request.user.employee_id, ':on': get_local_now().isoformat()}
+                        )
             
             EmployeesTable.update_item(
                 Key={'EmployeeID': emp_id},

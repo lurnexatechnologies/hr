@@ -9,7 +9,7 @@ from core.dynamodb_service import (
     PayslipsTable, ExpensesTable, ResignationsTable, 
     ReportingHierarchyTable, LoginHistoryTable, WFHRequestsTable
 )
-from core.utils import save_uploaded_file, send_notification, get_lurnexa_logo_base64, get_authorized_signature_stamp_base64, get_local_date, get_local_now, resolve_workflow_step, get_org_name, can_act_on_request
+from core.utils import save_uploaded_file, send_notification, get_lurnexa_logo_base64, get_authorized_signature_stamp_base64, get_local_date, get_local_now, resolve_workflow_step, get_org_name, can_act_on_request, get_termination_block_reason
 from boto3.dynamodb.conditions import Key
 import datetime
 import uuid
@@ -189,13 +189,19 @@ class ResignationView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnboardi
     required_feature = 'resignation_workflow'
     def get(self, request):
         record = ResignationsTable.get_item({'EmployeeID': request.user.employee_id})
-        
+        termination = None
+        if record and record.get('ExitType') == 'Termination':
+            # An active termination replaces the resignation form; a revoked one leaves it available
+            termination = record if record.get('Status') == 'Terminated' else None
+            record = None
+
         # Minimum LWD is today (notice period constraint removed)
         min_lwd_date = get_local_date()
         min_lwd = min_lwd_date.isoformat()
-        
+
         return render(request, 'workflows/resignation.html', {
             'record': record,
+            'termination': termination,
             'min_lwd': min_lwd,
             'is_hr': request.user.role == 'HR ADMIN'
         })
@@ -214,8 +220,12 @@ class ResignationView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnboardi
             messages.error(request, "Reason and Last Working Day are required.")
             return redirect('resignation_view')
 
-        # --- REJECTION COOLING OFF PERIOD CHECK (3 Days) ---
         existing_record = ResignationsTable.get_item({'EmployeeID': emp_id})
+        if existing_record and existing_record.get('Status') == 'Terminated':
+            messages.error(request, "Your employment has been terminated by HR, so a resignation cannot be submitted.")
+            return redirect('resignation_view')
+
+        # --- REJECTION COOLING OFF PERIOD CHECK (3 Days) ---
         if existing_record and existing_record.get('Status') == 'Rejected':
             rejected_on_str = existing_record.get('RejectedOn')
             if rejected_on_str:
@@ -342,19 +352,13 @@ class ExpenseApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateV
             elif st.startswith('Pending') or st == 'Manager Approved':
                 if emp_id == user_emp_id:
                     continue
-                if user_role == 'HR ADMIN':
+                if user_role in ['HR ADMIN', 'HR']:
                     if st == 'Pending Super admin Approval':
                         continue
                     pending.append(exp)
                 elif user_role == 'Super admin':
                     pending.append(exp)
-                elif user_role == 'Manager':
-                    # Any manager used to match on the status text alone, so every
-                    # manager in the org saw every employee's claim - amounts,
-                    # descriptions and receipts included - even outside their own
-                    # reporting line. Approval was already restricted by
-                    # can_act_on_request; the list now uses the same rule so what a
-                    # manager can see matches what they can act on.
+                else:
                     if can_act_on_request(self.request.user, exp):
                         pending.append(exp)
             else:
@@ -609,6 +613,9 @@ class ResignationApprovalsView(FeatureRequiredMixin, HRRequiredMixin, TemplateVi
         user_role = self.request.user.role
 
         for r in all_resignations:
+            # Terminations share this table but are managed on their own page
+            if r.get('ExitType') == 'Termination':
+                continue
             emp_id = r.get('EmployeeID')
             resigner_role = user_role_map.get(emp_id)
             employee_data = emp_map.get(emp_id, {})
@@ -724,6 +731,13 @@ class ResignationApprovalsView(FeatureRequiredMixin, HRRequiredMixin, TemplateVi
 class ProcessResignationView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'resignation_workflow'
     def post(self, request, emp_id, action):
+        # Only a resignation awaiting review can be accepted or rejected. Without this, a stale
+        # button could overwrite a decided resignation, or a termination stored under the same key.
+        current = ResignationsTable.get_item({'EmployeeID': emp_id})
+        if not current or current.get('Status') != 'Pending HR ADMIN Review':
+            messages.error(request, "This resignation is no longer awaiting review.")
+            return redirect('resignation_approvals')
+
         if action == 'approve':
             from core.dynamodb_service import AssetsTable
             try:
@@ -818,6 +832,12 @@ class ProcessResignationView(FeatureRequiredMixin, HRRequiredMixin, View):
                 EmployeesTable.update_item(Key={'EmployeeID': emp_id}, UpdateExpression=upd_expr, ExpressionAttributeValues=vals)
 
             messages.success(request, f"Resignation for {emp_id} has been accepted. Access will expire after {lwd}.")
+            try:
+                from payroll.settlement import settlement_due_date
+                due = settlement_due_date(datetime.datetime.strptime(lwd, '%Y-%m-%d').date())
+                messages.info(request, f"The full and final settlement is due by {due.strftime('%B %d, %Y')}, two working days after the last working day (Payroll → Final Settlements).")
+            except (TypeError, ValueError):
+                pass
         else:
             messages.error(request, f"Resignation for {emp_id} has been rejected.")
             
@@ -901,17 +921,13 @@ class WFHApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateView)
             elif status and status.startswith('Pending'):
                 if w['EmployeeID'] == user_emp_id:
                     continue
-                if user_role == 'HR ADMIN':
+                if user_role in ['HR ADMIN', 'HR']:
                     if status == 'Pending Super admin Approval':
                         continue
                     pending.append(w)
                 elif user_role == 'Super admin':
                     pending.append(w)
-                elif user_role == 'Manager':
-                    # Matching on the status text alone showed every manager in the
-                    # org every employee's WFH request, reporting line or not - the
-                    # same leak the expense approvals list had. Approval was already
-                    # limited by can_act_on_request; the list now uses it too.
+                else:
                     if can_act_on_request(self.request.user, w):
                         pending.append(w)
         
@@ -1136,3 +1152,552 @@ class GeneratePFLetterView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
         return context
 
 
+
+# ---------------------------------------------------------------------------
+# Termination (employer-initiated exit)
+#
+# A termination is stored in ResignationsTable as the employee's exit record, with
+# ExitType = 'Termination'. Sharing the table keeps one exit record per employee, so the
+# experience/PF letters, employee deletion and tenant tooling that already read it keep
+# working. The employee is marked OnboardingStatus = 'Terminated' with a LastWorkingDate,
+# and from there behaves like an accepted resignation: on the rolls until the LWD, then
+# an ex-employee whose login is refused.
+# ---------------------------------------------------------------------------
+
+TERMINATION_TYPES = [
+    'Misconduct',
+    'Poor Performance',
+    'Redundancy / Layoff',
+    'Absconding / Job Abandonment',
+    'Probation Not Confirmed',
+    'Contract Ended',
+    'Policy Violation',
+    'Other',
+]
+
+NOTICE_HANDLING_OPTIONS = ['Notice Period Served', 'Pay in Lieu of Notice', 'Notice Waived']
+
+
+def _system_role(employee):
+    """(role, user record) for an employee; role defaults to 'Employee'."""
+    user_id = employee.get('UserID') if employee else None
+    user = UsersTable.get_item({'UserID': user_id}) if user_id else None
+    return (user or {}).get('Role', 'Employee'), user
+
+
+def _set_login_active(employee, user_record, active):
+    EmployeesTable.update_item(
+        Key={'EmployeeID': employee['EmployeeID']},
+        UpdateExpression="SET IsActive = :a",
+        ExpressionAttributeValues={':a': active}
+    )
+    if user_record:
+        UsersTable.update_item(
+            Key={'UserID': user_record['UserID']},
+            UpdateExpression="SET IsActive = :a",
+            ExpressionAttributeValues={':a': active}
+        )
+
+
+def _primary_manager_id(emp_id):
+    links = ReportingHierarchyTable.scan(
+        FilterExpression="EmployeeID = :eid",
+        ExpressionAttributeValues={":eid": emp_id}
+    )
+    if not links:
+        return None
+    return links[0].get('PrimaryManagerID') or links[0].get('ManagerID')
+
+
+def _outstanding_assets(emp_id):
+    from core.dynamodb_service import AssetsTable
+    try:
+        return [a for a in AssetsTable.scan() if a.get('Status') == 'Assigned' and a.get('AssignedTo') == emp_id]
+    except Exception:
+        return []
+
+
+def _employee_name(emp, fallback=''):
+    if not emp:
+        return fallback
+    return f"{emp.get('FirstName', '')} {emp.get('LastName', '')}".strip() or fallback
+
+
+def _reject_pending_requests_after(emp_id, lwd, actor_id):
+    """Pending leave and WFH requests for days after the last working day can no longer be
+    taken, so close them. Approved requests are left alone: their balance has already been
+    deducted and is settled with HR in the full and final settlement."""
+    closed = 0
+    now_iso = get_local_now().isoformat()
+    for leave in LeaveRequestsTable.query(KeyConditionExpression=Key('EmployeeID').eq(emp_id)):
+        if 'Pending' in str(leave.get('Status', '')) and str(leave.get('LeaveDate', '')) > lwd:
+            LeaveRequestsTable.update_item(
+                Key={'EmployeeID': emp_id, 'LeaveDate': leave['LeaveDate']},
+                UpdateExpression="SET #s = :s, ProcessedBy = :pb, ProcessedAt = :d, RejectionReason = :r",
+                ExpressionAttributeNames={'#s': 'Status'},
+                ExpressionAttributeValues={':s': 'Rejected', ':pb': actor_id, ':d': now_iso, ':r': 'Employment terminated'}
+            )
+            closed += 1
+    for wfh in WFHRequestsTable.query(KeyConditionExpression=Key('EmployeeID').eq(emp_id)):
+        day = str(wfh.get('WFHDate') or wfh.get('StartDate') or '')
+        if 'Pending' in str(wfh.get('Status', '')) and day > lwd:
+            WFHRequestsTable.update_item(
+                Key={'EmployeeID': emp_id, 'RequestID': wfh['RequestID']},
+                UpdateExpression="SET #s = :s, RejectedBy = :pb, RejectionDate = :d, ProcessedBy = :pb, RejectionReason = :r",
+                ExpressionAttributeNames={'#s': 'Status'},
+                ExpressionAttributeValues={':s': 'Rejected', ':pb': actor_id, ':d': get_local_date().isoformat(), ':r': 'Employment terminated'}
+            )
+            closed += 1
+    return closed
+
+
+def _reassign_direct_reports(emp_id, new_manager_id):
+    """Move everyone reporting to `emp_id` over to `new_manager_id`. Returns how many moved."""
+    from boto3.dynamodb.conditions import Attr
+    moved = 0
+    for link in ReportingHierarchyTable.query(KeyConditionExpression=Key('ManagerID').eq(emp_id)):
+        if link.get('EmployeeID') == new_manager_id:
+            continue  # cannot report to themselves; HR re-links this one by hand
+        new_link = dict(link)
+        new_link['ManagerID'] = new_manager_id
+        if new_link.get('PrimaryManagerID') == emp_id:
+            new_link['PrimaryManagerID'] = new_manager_id
+        if new_link.get('SecondaryManagerID') == emp_id:
+            new_link['SecondaryManagerID'] = new_manager_id
+        ReportingHierarchyTable.put_item(new_link)
+        ReportingHierarchyTable.delete_item({'ManagerID': emp_id, 'EmployeeID': link['EmployeeID']})
+        moved += 1
+    # Lines where they were only the secondary (shift) manager
+    for link in ReportingHierarchyTable.scan(FilterExpression=Attr('SecondaryManagerID').eq(emp_id)):
+        ReportingHierarchyTable.update_item(
+            Key={'ManagerID': link['ManagerID'], 'EmployeeID': link['EmployeeID']},
+            UpdateExpression="SET SecondaryManagerID = :m",
+            ExpressionAttributeValues={':m': new_manager_id}
+        )
+    return moved
+
+
+def _reassignment_candidates(emp_id, org_id):
+    """Active employees who can take over the departing employee's direct reports."""
+    candidates = []
+    for e in EmployeesTable.scan():
+        eid = e.get('EmployeeID')
+        if not eid or eid == emp_id or (org_id and e.get('OrgID') and e.get('OrgID') != org_id):
+            continue
+        if e.get('OnboardingStatus') not in ('Approved', 'Accepted Resignation') or e.get('IsActive', True) is False:
+            continue
+        candidates.append({'EmployeeID': eid, 'Name': _employee_name(e, eid), 'Designation': e.get('Designation', '')})
+    return sorted(candidates, key=lambda c: c['Name'].lower())
+
+
+def _termination_letter_context(employee, record, is_pdf=False):
+    def fmt(value):
+        try:
+            return datetime.datetime.strptime(value, '%Y-%m-%d').strftime('%B %d, %Y')
+        except (TypeError, ValueError):
+            return value or ''
+
+    return {
+        'employee': employee,
+        'record': record,
+        'is_pdf': is_pdf,
+        'org_name': get_org_name(org_id=employee.get('OrgID')),
+        'letter_date': fmt((record.get('TerminatedOn') or '')[:10]) or get_local_date().strftime('%B %d, %Y'),
+        'lwd_fmt': fmt(record.get('LastWorkingDay')),
+        'joined_date_fmt': fmt(employee.get('JoinedDate')),
+        'signature_stamp_base64': get_authorized_signature_stamp_base64(org_id=employee.get('OrgID')),
+    }
+
+
+def _save_termination_letter(employee, record):
+    """Store the letter with the employee's other HR letters. Returns (html, pdf_bytes or None)."""
+    from core.dynamodb_service import EmployeeLettersTable
+    from django.core.files.base import ContentFile
+    from django.core.files.storage import default_storage
+
+    html = render_to_string('workflows/termination_letter.html', _termination_letter_context(employee, record, is_pdf=True))
+    letter_id = str(uuid.uuid4())
+    file_path = f"letters/{letter_id}.html"
+    default_storage.save(file_path, ContentFile(html.encode('utf-8')))
+    EmployeeLettersTable.put_item({
+        'EmployeeID': employee['EmployeeID'],
+        'LetterID': letter_id,
+        'LetterType': 'Termination Letter',
+        'GeneratedDate': get_local_now().isoformat(),
+        'FilePath': file_path,
+        'EmailSent': bool(employee.get('Email')),
+    })
+    try:
+        pdf = html_to_pdf_bytes(html)
+    except Exception as e:
+        print(f"Error rendering termination letter PDF: {e}")
+        pdf = None
+    return html, pdf
+
+
+class TerminationsView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
+    """Termination register, and the starting point for terminating an employee."""
+    required_feature = 'resignation_workflow'
+    template_name = 'workflows/terminations.html'
+
+    def get(self, request, *args, **kwargs):
+        # The employee picker submits here; continue to that employee's termination form
+        picked = request.GET.get('employee', '').strip()
+        if picked:
+            return redirect('terminate_employee', emp_id=picked)
+        return super().get(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        user = self.request.user
+        org_id = getattr(user, 'org_id', None)
+        today = get_local_date()
+
+        employees = EmployeesTable.scan()
+        emp_map = {e['EmployeeID']: e for e in employees if e.get('EmployeeID')}
+        role_map = {
+            u.get('EmployeeID'): u.get('Role', 'Employee')
+            for u in UsersTable.scan()
+            if u.get('EmployeeID') and (not org_id or u.get('OrgID') == org_id)
+        }
+
+        query = self.request.GET.get('q', '').strip().lower()
+        records = []
+        for r in ResignationsTable.scan():
+            if r.get('ExitType') != 'Termination':
+                continue
+            emp_id = r.get('EmployeeID')
+            target_role = role_map.get(emp_id, 'Employee')
+            # Same hierarchy as resignations: HR terminations are only visible to a Super admin
+            if target_role in ('HR ADMIN', 'HR', 'Super admin') and user.role != 'Super admin':
+                continue
+            emp = emp_map.get(emp_id, {})
+            r['EmployeeName'] = _employee_name(emp, emp_id)
+            r['Department'] = emp.get('Department', '')
+            r['Designation'] = emp.get('Designation', '')
+            if query and query not in r['EmployeeName'].lower() and query not in emp_id.lower():
+                continue
+            r['ProcessorName'] = _employee_name(emp_map.get(r.get('ProcessedBy')), r.get('ProcessedBy') or 'System')
+
+            if r.get('Status') == 'Termination Revoked':
+                r['Phase'] = 'Revoked'
+            else:
+                try:
+                    exited = today > datetime.datetime.strptime(r.get('LastWorkingDay', ''), '%Y-%m-%d').date()
+                except ValueError:
+                    exited = False
+                r['Phase'] = 'Exited' if exited else 'Serving Notice'
+                if not exited and r.get('AccessRevokedImmediately'):
+                    r['Phase'] = 'Access Revoked'
+            r['CanRevoke'] = r.get('Status') == 'Terminated'
+            r['HasOutstandingAssets'] = bool(_outstanding_assets(emp_id)) if r['Phase'] != 'Revoked' else False
+            records.append(r)
+
+        records.sort(key=lambda x: x.get('TerminatedOn') or x.get('SubmittedOn', ''), reverse=True)
+        context['terminations'] = Paginator(records, 10).get_page(self.request.GET.get('page'))
+        context['total_count'] = len(records)
+        context['query'] = self.request.GET.get('q', '')
+
+        eligible = [
+            {'EmployeeID': eid, 'Name': _employee_name(e, eid), 'Department': e.get('Department', '')}
+            for eid, e in emp_map.items()
+            if get_termination_block_reason(user, e, role_map.get(eid, 'Employee')) is None
+        ]
+        context['eligible_employees'] = sorted(eligible, key=lambda e: e['Name'].lower())
+        return context
+
+
+class TerminateEmployeeView(FeatureRequiredMixin, HRRequiredMixin, View):
+    required_feature = 'resignation_workflow'
+
+    def _context(self, request, employee, role, form=None):
+        emp_id = employee['EmployeeID']
+        reports = []
+        for link in ReportingHierarchyTable.query(KeyConditionExpression=Key('ManagerID').eq(emp_id)):
+            report = EmployeesTable.get_item({'EmployeeID': link.get('EmployeeID')})
+            if report:
+                reports.append({'EmployeeID': report['EmployeeID'], 'Name': _employee_name(report, report['EmployeeID'])})
+        exit_record = ResignationsTable.get_item({'EmployeeID': emp_id})
+        open_resignation = exit_record if exit_record and exit_record.get('Status') in ('Pending HR ADMIN Review', 'Accepted Resignation') else None
+        return {
+            'employee': employee,
+            'employee_name': _employee_name(employee, emp_id),
+            'system_role': role,
+            'outstanding_assets': _outstanding_assets(emp_id),
+            'direct_reports': reports,
+            'reassignment_candidates': _reassignment_candidates(emp_id, getattr(request.user, 'org_id', None)) if reports else [],
+            'open_resignation': open_resignation,
+            'termination_types': TERMINATION_TYPES,
+            'notice_options': NOTICE_HANDLING_OPTIONS,
+            'today': get_local_date().isoformat(),
+            'min_lwd': employee.get('JoinedDate') or '',
+            'form': form or {},
+        }
+
+    def _load(self, request, emp_id):
+        employee = EmployeesTable.get_item({'EmployeeID': emp_id})
+        role, user_record = _system_role(employee)
+        return employee, role, user_record, get_termination_block_reason(request.user, employee, role)
+
+    def get(self, request, emp_id):
+        employee, role, _, blocked = self._load(request, emp_id)
+        if blocked:
+            messages.error(request, blocked)
+            return redirect('terminations')
+        return render(request, 'workflows/terminate_employee.html', self._context(request, employee, role))
+
+    def post(self, request, emp_id):
+        employee, role, user_record, blocked = self._load(request, emp_id)
+        if blocked:
+            messages.error(request, blocked)
+            return redirect('terminations')
+
+        termination_type = request.POST.get('termination_type', '').strip()
+        grounds = request.POST.get('grounds', '').strip()
+        lwd = request.POST.get('lwd', '').strip()
+        notice_handling = request.POST.get('notice_handling', '').strip()
+        internal_notes = request.POST.get('internal_notes', '').strip()
+        eligible_for_rehire = request.POST.get('eligible_for_rehire') == 'yes'
+        revoke_now = request.POST.get('revoke_access_now') == 'on'
+        reassign_to = request.POST.get('reassign_to', '').strip()
+
+        error = None
+        lwd_date = None
+        try:
+            lwd_date = datetime.datetime.strptime(lwd, '%Y-%m-%d').date()
+        except ValueError:
+            error = "Please enter a valid last working day."
+        if not error and termination_type not in TERMINATION_TYPES:
+            error = "Please choose the type of termination."
+        elif not error and not grounds:
+            error = "Please state the grounds for termination. They are included in the termination letter."
+        elif not error and notice_handling not in NOTICE_HANDLING_OPTIONS:
+            error = "Please choose how the notice period is handled."
+        elif not error and employee.get('JoinedDate') and lwd < employee['JoinedDate']:
+            error = "The last working day cannot be before the employee's joining date."
+        elif not error and request.POST.get('confirm') != 'on':
+            error = "Please confirm that you want to terminate this employee."
+        if not error and reassign_to:
+            valid_ids = {c['EmployeeID'] for c in _reassignment_candidates(emp_id, getattr(request.user, 'org_id', None))}
+            if reassign_to not in valid_ids:
+                error = "Please choose a valid employee to take over the direct reports."
+        if error:
+            messages.error(request, error)
+            return render(request, 'workflows/terminate_employee.html', self._context(request, employee, role, form=request.POST))
+
+        today = get_local_date()
+        actor_id = request.user.employee_id
+        emp_name = _employee_name(employee, emp_id)
+        org_name = get_org_name(request)
+        # Access ends now if HR asks for it or the last working day is already behind us;
+        # otherwise the login check cuts it off the day after the LWD.
+        access_revoked = revoke_now or lwd_date < today
+
+        # 1. Exit record (replaces any open resignation, which is kept for the audit trail)
+        previous = ResignationsTable.get_item({'EmployeeID': emp_id})
+        record = {
+            'EmployeeID': emp_id,
+            'ExitType': 'Termination',
+            'Status': 'Terminated',
+            'TerminationType': termination_type,
+            'Reason': termination_type,
+            'Grounds': grounds,
+            'LastWorkingDay': lwd,
+            'NoticeHandling': notice_handling,
+            'EligibleForRehire': eligible_for_rehire,
+            'InternalNotes': internal_notes,
+            'AccessRevokedImmediately': access_revoked,
+            'SubmittedOn': today.isoformat(),
+            'TerminatedOn': get_local_now().isoformat(),
+            'ProcessedBy': actor_id,
+        }
+        if previous and previous.get('Status') in ('Pending HR ADMIN Review', 'Accepted Resignation'):
+            record['SupersededResignation'] = {k: v for k, v in previous.items() if k not in ('EmployeeID', 'OrgID')}
+        ResignationsTable.put_item(record)
+
+        # 2. Employee status
+        EmployeesTable.update_item(
+            Key={'EmployeeID': emp_id},
+            UpdateExpression="SET OnboardingStatus = :s, LastWorkingDate = :lwd, ExitType = :t, EligibleForRehire = :r",
+            ExpressionAttributeValues={':s': 'Terminated', ':lwd': lwd, ':t': 'Termination', ':r': eligible_for_rehire}
+        )
+        if access_revoked:
+            _set_login_active(employee, user_record, False)
+
+        # 3. Requests that fall after the LWD, and the reporting line
+        closed_requests = _reject_pending_requests_after(emp_id, lwd, actor_id)
+        old_manager_id = _primary_manager_id(emp_id)
+        moved_reports = _reassign_direct_reports(emp_id, reassign_to) if reassign_to else 0
+        remaining_reports = len(ReportingHierarchyTable.query(KeyConditionExpression=Key('ManagerID').eq(emp_id)))
+
+        # 4. Termination letter, emailed with the notification
+        employee['OnboardingStatus'] = 'Terminated'
+        employee['LastWorkingDate'] = lwd
+        attachments = None
+        try:
+            _, pdf = _save_termination_letter(employee, record)
+            if pdf:
+                attachments = [(f"Termination_Letter_{emp_id}.pdf", pdf, 'application/pdf')]
+        except Exception as e:
+            print(f"Error generating termination letter for {emp_id}: {e}")
+
+        lwd_fmt = lwd_date.strftime('%B %d, %Y')
+        from payroll.settlement import settlement_due_date
+        fnf_due_fmt = settlement_due_date(lwd_date).strftime('%B %d, %Y')
+        access_line = ("Your access to the portal has been revoked with immediate effect."
+                       if access_revoked else f"You will continue to have portal access until {lwd_fmt}.")
+        send_notification(
+            employee_id=emp_id,
+            title="Employment Terminated",
+            message=f"Your employment has been terminated. Your last working day is {lwd_fmt}.",
+            n_type='Termination',
+            icon='fa-user-xmark',
+            color='danger',
+            email_subject=f"Termination of Employment - {org_name}",
+            email_body=(
+                f"Dear {emp_name},\n\n"
+                f"This is to inform you that your employment with {org_name} has been terminated. "
+                f"Your last working day is {lwd_fmt}.\n\n"
+                f"Your termination letter is attached. {access_line}\n\n"
+                f"Please return all company property in your possession. Your full and final settlement "
+                f"will be paid by {fnf_due_fmt}, within two working days of your last working day.\n\n"
+                f"Regards,\n{org_name} HR"
+            ),
+            attachments=attachments
+        )
+        if old_manager_id and old_manager_id not in (actor_id, emp_id):
+            send_notification(
+                employee_id=old_manager_id,
+                title="Team Member Exit",
+                message=f"{emp_name}'s employment has been terminated. Last working day: {lwd_fmt}.",
+                n_type='Offboarding',
+                icon='fa-user-xmark',
+                color='warning'
+            )
+        if moved_reports and reassign_to != actor_id:
+            send_notification(
+                employee_id=reassign_to,
+                title="New Direct Reports",
+                message=f"{moved_reports} team member{'s' if moved_reports != 1 else ''} who reported to {emp_name} now report to you.",
+                n_type='Offboarding',
+                icon='fa-people-arrows',
+                color='info'
+            )
+        # A termination by HR is reported to the Super admin
+        if request.user.role != 'Super admin':
+            org_id = getattr(request.user, 'org_id', None)
+            super_admin = next((u for u in UsersTable.scan()
+                                if u.get('Role') == 'Super admin' and u.get('EmployeeID') and (not org_id or u.get('OrgID') == org_id)), None)
+            if super_admin:
+                actor_name = f"{request.user.first_name} {request.user.last_name}".strip() or actor_id
+                send_notification(
+                    employee_id=super_admin['EmployeeID'],
+                    title="Employee Terminated",
+                    message=f"{actor_name} terminated {emp_name} ({emp_id}). Type: {termination_type}. LWD: {lwd_fmt}.",
+                    n_type='Offboarding',
+                    icon='fa-user-xmark',
+                    color='warning'
+                )
+
+        summary = [f"{emp_name}'s employment has been terminated (last working day {lwd_fmt})."]
+        summary.append("Portal access has been revoked." if access_revoked else f"Portal access ends after {lwd_fmt}.")
+        summary.append(f"The full and final settlement is due by {fnf_due_fmt} (Payroll → Final Settlements).")
+        if closed_requests:
+            summary.append(f"{closed_requests} pending leave/WFH request{'s' if closed_requests != 1 else ''} after the LWD {'were' if closed_requests != 1 else 'was'} closed.")
+        if moved_reports:
+            summary.append(f"{moved_reports} direct report{'s' if moved_reports != 1 else ''} reassigned.")
+        messages.success(request, " ".join(summary))
+        if remaining_reports:
+            messages.warning(request, f"{remaining_reports} employee{'s' if remaining_reports != 1 else ''} still report to {emp_name}. Reassign them from their profiles.")
+        assets = _outstanding_assets(emp_id)
+        if assets:
+            messages.warning(request, f"Recover outstanding assets before the exit: {', '.join(a.get('AssetName', 'Unknown') for a in assets)}.")
+        return redirect('terminations')
+
+
+class RevokeTerminationView(FeatureRequiredMixin, HRRequiredMixin, View):
+    """Rescind a termination: the employee is reinstated, or returned to the resignation
+    the termination replaced."""
+    required_feature = 'resignation_workflow'
+
+    def post(self, request, emp_id):
+        record = ResignationsTable.get_item({'EmployeeID': emp_id})
+        employee = EmployeesTable.get_item({'EmployeeID': emp_id})
+        if not record or not employee or record.get('ExitType') != 'Termination' or record.get('Status') != 'Terminated':
+            messages.error(request, "There is no active termination for this employee.")
+            return redirect('terminations')
+        role, user_record = _system_role(employee)
+        if role in ('HR ADMIN', 'HR') and request.user.role != 'Super admin':
+            messages.error(request, "Only a Super admin can revoke the termination of an HR account.")
+            return redirect('terminations')
+
+        revoked = {'RevokedBy': request.user.employee_id, 'RevokedOn': get_local_now().isoformat()}
+        superseded = record.get('SupersededResignation')
+        if superseded and superseded.get('Status') in ('Pending HR ADMIN Review', 'Accepted Resignation'):
+            # Back to the resignation that was in progress, keeping a note of the revoked termination
+            restored = dict(superseded, EmployeeID=emp_id)
+            restored['RevokedTermination'] = {**{k: v for k, v in record.items() if k not in ('EmployeeID', 'OrgID', 'SupersededResignation')}, **revoked}
+            ResignationsTable.put_item(restored)
+            if superseded.get('Status') == 'Accepted Resignation':
+                new_status, new_lwd = 'Accepted Resignation', superseded.get('LastWorkingDay')
+            else:
+                new_status, new_lwd = 'Approved', None
+        else:
+            ResignationsTable.update_item(
+                Key={'EmployeeID': emp_id},
+                UpdateExpression="SET #s = :s, RevokedBy = :by, RevokedOn = :on",
+                ExpressionAttributeNames={'#s': 'Status'},
+                ExpressionAttributeValues={':s': 'Termination Revoked', ':by': revoked['RevokedBy'], ':on': revoked['RevokedOn']}
+            )
+            new_status, new_lwd = 'Approved', None
+
+        if new_lwd:
+            update_expr = "SET OnboardingStatus = :s, LastWorkingDate = :lwd REMOVE ExitType, EligibleForRehire"
+            values = {':s': new_status, ':lwd': new_lwd}
+        else:
+            update_expr = "SET OnboardingStatus = :s REMOVE ExitType, EligibleForRehire, LastWorkingDate"
+            values = {':s': new_status}
+        EmployeesTable.update_item(Key={'EmployeeID': emp_id}, UpdateExpression=update_expr, ExpressionAttributeValues=values)
+        _set_login_active(employee, user_record, True)
+
+        emp_name = _employee_name(employee, emp_id)
+        org_name = get_org_name(request)
+        send_notification(
+            employee_id=emp_id,
+            title="Termination Revoked",
+            message="The termination of your employment has been revoked. Your access has been restored.",
+            n_type='Termination',
+            icon='fa-user-check',
+            color='success',
+            email_subject=f"Termination Revoked - {org_name}",
+            email_body=(
+                f"Dear {emp_name},\n\nThe termination of your employment has been revoked and your portal access "
+                f"has been restored.\n\nPlease contact HR if you have any questions.\n\nRegards,\n{org_name} HR"
+            )
+        )
+        messages.success(
+            request,
+            f"Termination of {emp_name} revoked. Leave/WFH requests closed at termination and reassigned "
+            f"direct reports were not restored; update them from the employee's profile if needed."
+        )
+        return redirect('terminations')
+
+
+class TerminationLetterView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
+    required_feature = 'resignation_workflow'
+    template_name = 'workflows/termination_letter.html'
+
+    def get(self, request, *args, **kwargs):
+        emp_id = self.kwargs.get('emp_id')
+        record = ResignationsTable.get_item({'EmployeeID': emp_id})
+        if record and record.get('ExitType') != 'Termination':
+            record = record.get('RevokedTermination')
+        employee = EmployeesTable.get_item({'EmployeeID': emp_id})
+        if not record or not employee:
+            messages.error(request, "No termination found for this employee.")
+            return redirect('terminations')
+        role, _ = _system_role(employee)
+        if role in ('HR ADMIN', 'HR', 'Super admin') and request.user.role != 'Super admin':
+            messages.error(request, "Only a Super admin can view this letter.")
+            return redirect('terminations')
+        return self.render_to_response(_termination_letter_context(employee, record))

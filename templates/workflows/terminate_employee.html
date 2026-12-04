@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+
+{% block title %}Terminate {{ employee_name }} - Kyro People{% endblock %}
+{% block nav_terminations %}active{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
+    <div>
+        <h2 class="page-title mb-1">Terminate Employment</h2>
+        <p class="text-muted mb-0">Record the termination of {{ employee_name }} and start their exit.</p>
+    </div>
+    <a href="{% url 'terminations' %}" class="btn btn-outline-secondary rounded-pill px-3"><i class="fa-solid fa-arrow-left me-2"></i>Back</a>
+</div>
+
+<div class="row g-4">
+    <!-- Exit checklist -->
+    <div class="col-lg-4">
+        <div class="card border-0 shadow-sm mb-4" style="border-radius: 16px;">
+            <div class="card-body p-4">
+                <h5 class="fw-bold mb-0">{{ employee_name }}</h5>
+                <div class="text-muted small mb-3">{{ employee.EmployeeID }} · {{ system_role }}</div>
+                <dl class="row small mb-0">
+                    <dt class="col-5 text-muted fw-semibold">Designation</dt><dd class="col-7">{{ employee.Designation|default:"-" }}</dd>
+                    <dt class="col-5 text-muted fw-semibold">Department</dt><dd class="col-7">{{ employee.Department|default:"-" }}</dd>
+                    <dt class="col-5 text-muted fw-semibold">Joined</dt><dd class="col-7">{{ employee.JoinedDate|default:"-" }}</dd>
+                    <dt class="col-5 text-muted fw-semibold">Type</dt><dd class="col-7 mb-0">{{ employee.EmploymentType|default:"Permanent" }}</dd>
+                </dl>
+            </div>
+        </div>
+
+        {% if open_resignation %}
+        <div class="alert alert-warning border-0 shadow-sm small" style="border-radius: 16px;">
+            <i class="fa-solid fa-file-signature me-1"></i>
+            <strong>{% if open_resignation.Status == 'Accepted Resignation' %}Accepted resignation{% else %}Pending resignation{% endif %}</strong>
+            with last working day {{ open_resignation.LastWorkingDay }}. Terminating replaces it; revoking the termination later restores it.
+        </div>
+        {% endif %}
+
+        <div class="card border-0 shadow-sm mb-4" style="border-radius: 16px;">
+            <div class="card-body p-4">
+                <h6 class="fw-bold mb-3"><i class="fa-solid fa-laptop me-2 text-muted"></i>Company assets</h6>
+                {% if outstanding_assets %}
+                    <p class="small text-danger mb-2">{{ outstanding_assets|length }} asset{{ outstanding_assets|length|pluralize }} still assigned. Recover {{ outstanding_assets|length|pluralize:"it,them" }} before the last working day; the experience letter stays blocked until then.</p>
+                    <ul class="small mb-0 ps-3">
+                        {% for a in outstanding_assets %}<li>{{ a.AssetName|default:"Unnamed asset" }}{% if a.SerialNumber %} <span class="text-muted">({{ a.SerialNumber }})</span>{% endif %}</li>{% endfor %}
+                    </ul>
+                {% else %}
+                    <p class="small text-success mb-0"><i class="fa-solid fa-circle-check me-1"></i>No assets assigned.</p>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="card border-0 shadow-sm" style="border-radius: 16px;">
+            <div class="card-body p-4">
+                <h6 class="fw-bold mb-3"><i class="fa-solid fa-sitemap me-2 text-muted"></i>Direct reports</h6>
+                {% if direct_reports %}
+                    <p class="small text-muted mb-2">{{ direct_reports|length }} employee{{ direct_reports|length|pluralize }} report{{ direct_reports|length|pluralize:"s," }} to {{ employee.FirstName }}. Choose who takes them over in the form.</p>
+                    <ul class="small mb-0 ps-3">
+                        {% for r in direct_reports %}<li>{{ r.Name }} <span class="text-muted">({{ r.EmployeeID }})</span></li>{% endfor %}
+                    </ul>
+                {% else %}
+                    <p class="small text-muted mb-0">No one reports to {{ employee.FirstName }}.</p>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <!-- Termination form -->
+    <div class="col-lg-8">
+        <div class="card border-0 shadow-sm" style="border-radius: 16px;">
+            <div class="card-body p-4">
+                <form method="POST" action="{% url 'terminate_employee' employee.EmployeeID %}">
+                    {% csrf_token %}
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label for="termination_type" class="form-label fw-semibold small">Type of termination <span class="text-danger">*</span></label>
+                            <select id="termination_type" name="termination_type" class="form-select bg-light border-0" required>
+                                <option value="" disabled {% if not form.termination_type %}selected{% endif %}>Select a type</option>
+                                {% for t in termination_types %}
+                                <option value="{{ t }}" {% if form.termination_type == t %}selected{% endif %}>{{ t }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="lwd" class="form-label fw-semibold small">Last working day <span class="text-danger">*</span></label>
+                            <input type="date" id="lwd" name="lwd" class="form-control bg-light border-0" required
+                                   {% if min_lwd %}min="{{ min_lwd }}"{% endif %} value="{{ form.lwd|default:today }}">
+                            <div class="form-text small">Can be in the past, for example the last day attended when an employee absconds.</div>
+                        </div>
+                        <div class="col-12">
+                            <label for="grounds" class="form-label fw-semibold small">Grounds for termination <span class="text-danger">*</span></label>
+                            <textarea id="grounds" name="grounds" rows="4" class="form-control bg-light border-0" required
+                                      placeholder="State the reasons, warnings issued and any inquiry held. This text appears in the termination letter.">{{ form.grounds|default:"" }}</textarea>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="notice_handling" class="form-label fw-semibold small">Notice period <span class="text-danger">*</span></label>
+                            <select id="notice_handling" name="notice_handling" class="form-select bg-light border-0" required>
+                                <option value="" disabled {% if not form.notice_handling %}selected{% endif %}>Select how notice is handled</option>
+                                {% for n in notice_options %}
+                                <option value="{{ n }}" {% if form.notice_handling == n %}selected{% endif %}>{{ n }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="eligible_for_rehire" class="form-label fw-semibold small">Eligible for rehire</label>
+                            <select id="eligible_for_rehire" name="eligible_for_rehire" class="form-select bg-light border-0">
+                                <option value="no" {% if form.eligible_for_rehire != 'yes' %}selected{% endif %}>No</option>
+                                <option value="yes" {% if form.eligible_for_rehire == 'yes' %}selected{% endif %}>Yes</option>
+                            </select>
+                        </div>
+                        {% if direct_reports %}
+                        <div class="col-12">
+                            <label for="reassign_to" class="form-label fw-semibold small">Reassign direct reports to</label>
+                            <select id="reassign_to" name="reassign_to" class="form-select bg-light border-0">
+                                <option value="">Keep for now (reassign later from their profiles)</option>
+                                {% for c in reassignment_candidates %}
+                                <option value="{{ c.EmployeeID }}" {% if form.reassign_to == c.EmployeeID %}selected{% endif %}>{{ c.Name }} ({{ c.EmployeeID }}){% if c.Designation %} - {{ c.Designation }}{% endif %}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% endif %}
+                        <div class="col-12">
+                            <label for="internal_notes" class="form-label fw-semibold small">Internal notes</label>
+                            <textarea id="internal_notes" name="internal_notes" rows="2" class="form-control bg-light border-0"
+                                      placeholder="Visible to HR only. Not shared with the employee.">{{ form.internal_notes|default:"" }}</textarea>
+                        </div>
+                        <div class="col-12">
+                            <div class="form-check p-3 ps-5 bg-light rounded-3">
+                                <input class="form-check-input" type="checkbox" id="revoke_access_now" name="revoke_access_now" {% if form.revoke_access_now == 'on' %}checked{% endif %}>
+                                <label class="form-check-label small" for="revoke_access_now">
+                                    <strong>Revoke portal access immediately.</strong>
+                                    Otherwise {{ employee.FirstName }} keeps access until the last working day. Access is always revoked at once when the last working day is in the past.
+                                </label>
+                            </div>
+                        </div>
+                        <div class="col-12">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="confirm" name="confirm" required>
+                                <label class="form-check-label small" for="confirm">
+                                    I confirm that {{ employee_name }}'s employment is to be terminated. {{ employee.FirstName }} will be notified by email with the termination letter.
+                                </label>
+                            </div>
+                        </div>
+                        <div class="col-12 d-flex justify-content-end gap-2 pt-2">
+                            <a href="{% url 'employee_profile' employee.EmployeeID %}" class="btn btn-light rounded-pill px-4">Cancel</a>
+                            <button type="submit" class="btn btn-danger rounded-pill px-4 fw-bold">
+                                <i class="fa-solid fa-user-xmark me-2"></i>Terminate Employment
+                            </button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

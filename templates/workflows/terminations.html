@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+
+{% block title %}Terminations - Kyro People{% endblock %}
+{% block nav_terminations %}active{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h2 class="page-title mb-1">Terminations</h2>
+    <p class="text-muted">End an employee's employment and track their exit through to the last working day.</p>
+</div>
+
+<div class="card border-0 shadow-sm mb-4" style="border-radius: 16px;">
+    <div class="card-body p-4">
+        <h6 class="fw-bold mb-1"><i class="fa-solid fa-user-xmark text-danger me-2"></i>Terminate an employee</h6>
+        <p class="text-muted small mb-3">Choose the employee to open the termination form. You will review assets, direct reports and notice terms before confirming.</p>
+        <form method="GET" action="{% url 'terminations' %}" class="row g-2 align-items-center">
+            <div class="col-md-8">
+                <select name="employee" class="form-select shadow-sm rounded-pill border-0 bg-light px-3" required>
+                    <option value="" disabled selected>Select an employee</option>
+                    {% for e in eligible_employees %}
+                    <option value="{{ e.EmployeeID }}">{{ e.Name }} ({{ e.EmployeeID }}){% if e.Department %} - {{ e.Department }}{% endif %}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-4">
+                <button type="submit" class="btn btn-outline-danger rounded-pill px-4 w-100 fw-semibold" {% if not eligible_employees %}disabled{% endif %}>
+                    Continue <i class="fa-solid fa-arrow-right ms-1"></i>
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm" style="border-radius: 16px;">
+    <div class="px-4 py-3 bg-light border-bottom d-flex justify-content-between align-items-center flex-wrap gap-2" style="border-radius: 16px 16px 0 0;">
+        <h6 class="fw-bold mb-0">Termination register</h6>
+        <form method="GET" action="{% url 'terminations' %}" style="min-width: 260px;">
+            <div class="input-group input-group-sm shadow-sm rounded-pill overflow-hidden">
+                <span class="input-group-text bg-white border-0 text-muted ps-3"><i class="fa-solid fa-magnifying-glass"></i></span>
+                <input type="text" name="q" class="form-control border-0 ps-1" placeholder="Search employee or ID..." value="{{ query }}">
+            </div>
+        </form>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="bg-light text-muted small fw-bold text-uppercase">
+                <tr>
+                    <th class="ps-4 border-0 py-3">Employee</th>
+                    <th class="border-0 py-3">Type</th>
+                    <th class="border-0 py-3">Last Working Day</th>
+                    <th class="border-0 py-3">Notice</th>
+                    <th class="border-0 py-3">Status</th>
+                    <th class="border-0 py-3">Initiated By</th>
+                    <th class="pe-4 border-0 py-3 text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for t in terminations %}
+                <tr {% if t.Phase == 'Revoked' %}class="opacity-75"{% endif %}>
+                    <td class="ps-4 py-3">
+                        <a href="{% url 'employee_profile' t.EmployeeID %}" class="fw-bold text-main text-decoration-none">{{ t.EmployeeName }}</a>
+                        <div class="text-muted small">{{ t.EmployeeID }}{% if t.Department %} · {{ t.Department }}{% endif %}</div>
+                    </td>
+                    <td>
+                        <div class="fw-semibold">{{ t.TerminationType }}</div>
+                        {% if t.EligibleForRehire == False %}<div class="text-muted small">Not eligible for rehire</div>{% endif %}
+                    </td>
+                    <td class="fw-medium text-nowrap">{{ t.LastWorkingDay }}</td>
+                    <td class="small text-muted">{{ t.NoticeHandling|default:"-" }}</td>
+                    <td>
+                        {% if t.Phase == 'Revoked' %}
+                            <span class="badge bg-secondary bg-opacity-10 text-secondary border border-secondary border-opacity-10 px-3 py-2 rounded-pill">Revoked</span>
+                        {% elif t.Phase == 'Exited' %}
+                            <span class="badge bg-dark bg-opacity-10 text-dark border border-dark border-opacity-10 px-3 py-2 rounded-pill">Exited</span>
+                        {% elif t.Phase == 'Access Revoked' %}
+                            <span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-10 px-3 py-2 rounded-pill">Access Revoked</span>
+                        {% else %}
+                            <span class="badge bg-warning bg-opacity-10 text-warning border border-warning border-opacity-10 px-3 py-2 rounded-pill">Serving Notice</span>
+                        {% endif %}
+                        {% if t.HasOutstandingAssets %}
+                            <div class="small text-danger mt-1"><i class="fa-solid fa-laptop me-1"></i>Assets pending</div>
+                        {% endif %}
+                    </td>
+                    <td class="small">
+                        <div>{{ t.ProcessorName }}</div>
+                        <div class="text-muted">{{ t.SubmittedOn }}</div>
+                    </td>
+                    <td class="pe-4 text-end">
+                        <div class="d-flex justify-content-end gap-2 flex-wrap">
+                            <a href="{% url 'termination_letter' t.EmployeeID %}" target="_blank" class="btn btn-sm btn-outline-primary rounded-pill px-3">
+                                <i class="fa-solid fa-file-lines me-1"></i> Letter
+                            </a>
+                            {% if t.Phase == 'Exited' %}
+                            <a href="{% url 'generate_experience_letter' t.EmployeeID %}" target="_blank" class="btn btn-sm btn-outline-secondary rounded-pill px-3">
+                                <i class="fa-solid fa-file-pdf me-1"></i> Exp Letter
+                            </a>
+                            {% endif %}
+                            {% if t.Phase != 'Revoked' %}
+                            <a href="{% url 'final_settlement' t.EmployeeID %}" class="btn btn-sm btn-outline-primary rounded-pill px-3">
+                                <i class="fa-solid fa-handshake me-1"></i> Settlement
+                            </a>
+                            {% endif %}
+                            {% if t.CanRevoke %}
+                            <a href="{% url 'revoke_termination' t.EmployeeID %}" data-post
+                               onclick="return confirm('Revoke the termination of {{ t.EmployeeName|escapejs }}? Their access will be restored.');"
+                               class="btn btn-sm btn-outline-success rounded-pill px-3">
+                                <i class="fa-solid fa-rotate-left me-1"></i> Revoke
+                            </a>
+                            {% endif %}
+                        </div>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="7" class="text-center py-5">
+                        <i class="fa-solid fa-folder-open fa-3x text-light mb-3 d-block"></i>
+                        <p class="text-muted mb-0">No terminations recorded.</p>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="card-footer bg-white py-3 border-top d-flex justify-content-between align-items-center text-muted small" style="border-radius: 0 0 16px 16px;">
+        <span>Showing {{ terminations.start_index }} - {{ terminations.end_index }} out of {{ total_count }} records</span>
+        <nav>
+            <ul class="pagination pagination-sm mb-0">
+                {% if terminations.has_previous %}
+                    <li class="page-item"><a class="page-link" href="?page={{ terminations.previous_page_number }}{% if query %}&q={{ query|urlencode }}{% endif %}">Previous</a></li>
+                {% else %}
+                    <li class="page-item disabled"><a class="page-link" href="#">Previous</a></li>
+                {% endif %}
+                <li class="page-item active"><a class="page-link" href="#">{{ terminations.number }}</a></li>
+                {% if terminations.has_next %}
+                    <li class="page-item"><a class="page-link" href="?page={{ terminations.next_page_number }}{% if query %}&q={{ query|urlencode }}{% endif %}">Next</a></li>
+                {% else %}
+                    <li class="page-item disabled"><a class="page-link" href="#">Next</a></li>
+                {% endif %}
+            </ul>
+        </nav>
+    </div>
+</div>
+{% endblock %}

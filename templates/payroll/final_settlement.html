@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+
+{% block title %}Final Settlement - {{ employee_name }} - Kyro People{% endblock %}
+{% block nav_final_settlements %}active{% endblock %}
+
+{% block extra_css %}
+<style>
+    @media print {
+        .no-print, .sidebar, nav, header { display: none !important; }
+        .settlement-statement { box-shadow: none !important; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4 no-print">
+    <div>
+        <h4 class="fw-bold text-dark mb-0">Full &amp; Final Settlement</h4>
+        <p class="text-muted smaller mb-0">{{ employee_name }} ({{ employee.EmployeeID }}) &middot; {{ record.ExitType|default:"Resignation" }}</p>
+    </div>
+    <div class="d-flex gap-2">
+        <button type="button" class="btn btn-outline-secondary shadow-sm rounded-pill px-4 py-2 fw-bold" onclick="window.print()">
+            <i class="fa-solid fa-print me-2"></i> Print Statement
+        </button>
+        <a href="{% url 'final_settlements' %}" class="btn btn-outline-secondary shadow-sm rounded-pill px-4 py-2 fw-bold">
+            <i class="fa-solid fa-arrow-left me-2"></i> All Settlements
+        </a>
+    </div>
+</div>
+
+{% if is_paid %}
+<div class="alert alert-success rounded-4 border-0 shadow-sm no-print">
+    <i class="fa-solid fa-circle-check me-2"></i> Paid on {{ settlement.PaidOn }}{% if settlement.PaymentReference %} (ref. {{ settlement.PaymentReference }}){% endif %}. The figures below are final.
+</div>
+{% elif overdue %}
+<div class="alert alert-danger rounded-4 border-0 shadow-sm no-print">
+    <i class="fa-solid fa-triangle-exclamation me-2"></i> This settlement was due by {{ due_date|date:"d M Y" }}, two working days after the last working day.
+</div>
+{% else %}
+<div class="alert alert-info rounded-4 border-0 shadow-sm no-print">
+    <i class="fa-solid fa-clock me-2"></i> Due by {{ due_date|date:"d M Y" }}, two working days after the last working day ({{ figures.lwd }}).
+</div>
+{% endif %}
+
+<div class="row g-4">
+    {% if not is_paid %}
+    <div class="col-lg-4 no-print">
+        <form method="POST" class="card border-0 shadow-sm" style="border-radius: 20px;">
+            {% csrf_token %}
+            <div class="card-body p-4">
+                <h6 class="fw-bold mb-3">Settlement Inputs</h6>
+                <div class="mb-3">
+                    <label class="form-label smaller fw-bold text-muted">Days of salary payable</label>
+                    <input type="number" step="0.5" min="0" name="days_payable" class="form-control" value="{{ inputs.days_payable }}">
+                    <small class="text-muted extra-small">Unpaid days from {{ inputs.period_start }} to the last working day.</small>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label smaller fw-bold text-muted">Earned leave days to encash</label>
+                    <input type="number" step="0.5" min="0" name="leave_days" class="form-control" value="{{ inputs.leave_days }}">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label smaller fw-bold text-muted">Notice pay days (paid to employee)</label>
+                    <input type="number" step="1" min="0" name="notice_pay_days" class="form-control" value="{{ inputs.notice_pay_days }}">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label smaller fw-bold text-muted">Notice shortfall days (recovered)</label>
+                    <input type="number" step="1" min="0" name="notice_recovery_days" class="form-control" value="{{ inputs.notice_recovery_days }}">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label smaller fw-bold text-muted">Other earnings (₹)</label>
+                    <input type="number" step="1" min="0" name="other_earnings" class="form-control" value="{{ inputs.other_earnings }}">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label smaller fw-bold text-muted">Other deductions / recoveries (₹)</label>
+                    <input type="number" step="1" min="0" name="other_deductions" class="form-control" value="{{ inputs.other_deductions }}">
+                    <small class="text-muted extra-small">Advances, loans or asset damage.</small>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label smaller fw-bold text-muted">TDS override (₹)</label>
+                    <input type="number" step="1" min="0" name="tds_override" class="form-control" value="{% if inputs.tds_override is not None %}{{ inputs.tds_override }}{% endif %}" placeholder="Calculated: {{ figures.tds_calculated|floatformat:2 }}">
+                </div>
+                <div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" name="fixed_term" id="fixedTerm" {% if inputs.fixed_term %}checked{% endif %}>
+                    <label class="form-check-label smaller fw-bold text-muted" for="fixedTerm">Fixed-term employee (gratuity after 1 year)</label>
+                </div>
+                <div class="form-check form-switch mb-4">
+                    <input class="form-check-input" type="checkbox" name="death_or_disablement" id="deathDisablement" {% if inputs.death_or_disablement %}checked{% endif %}>
+                    <label class="form-check-label smaller fw-bold text-muted" for="deathDisablement">Exit due to death or disablement</label>
+                </div>
+                <div class="d-grid gap-2">
+                    <button type="submit" name="action" value="recalculate" class="btn btn-light rounded-pill fw-bold">Recalculate</button>
+                    <button type="submit" name="action" value="save" class="btn btn-outline-primary rounded-pill fw-bold">Save Draft</button>
+                </div>
+                <hr>
+                <div class="mb-2">
+                    <label class="form-label smaller fw-bold text-muted">Paid on</label>
+                    <input type="date" name="paid_on" class="form-control" value="{{ today }}">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label smaller fw-bold text-muted">Payment reference</label>
+                    <input type="text" name="payment_reference" class="form-control" placeholder="UTR / cheque no.">
+                </div>
+                <button type="submit" name="action" value="mark_paid" class="btn btn-success rounded-pill fw-bold w-100"
+                        onclick="return confirm('Mark this settlement as paid? The figures will be locked and the employee notified.');">
+                    Mark as Paid
+                </button>
+            </div>
+        </form>
+    </div>
+    {% endif %}
+
+    <div class="{% if is_paid %}col-12{% else %}col-lg-8{% endif %}">
+        <div class="card border-0 shadow-sm settlement-statement" style="border-radius: 20px;">
+            <div class="card-body p-4">
+                <div class="d-flex justify-content-between mb-3">
+                    <div>
+                        <h5 class="fw-bold mb-0">{{ org_name }}</h5>
+                        <div class="text-muted small">Full and Final Settlement Statement</div>
+                    </div>
+                    <div class="text-end small">
+                        <div class="fw-bold">{{ employee_name }}</div>
+                        <div class="text-muted">{{ employee.EmployeeID }}{% if employee.Designation %} &middot; {{ employee.Designation }}{% endif %}</div>
+                        <div class="text-muted">Joined {{ employee.JoinedDate|default:"&ndash;" }} &middot; Last day {{ figures.lwd }}</div>
+                    </div>
+                </div>
+
+                <div class="row g-2 mb-4 small">
+                    <div class="col-md-4"><div class="p-2 bg-light rounded">Monthly gross <span class="fw-bold float-end">₹ {{ figures.monthly_gross|floatformat:2 }}</span></div></div>
+                    <div class="col-md-4"><div class="p-2 bg-light rounded">Statutory wages <span class="fw-bold float-end">₹ {{ figures.monthly_wages|floatformat:2 }}</span></div></div>
+                    <div class="col-md-4"><div class="p-2 bg-light rounded">Gratuity service <span class="fw-bold float-end">{{ figures.gratuity_years }} yr{{ figures.gratuity_years|pluralize }}{% if not figures.gratuity_eligible %} (not eligible){% endif %}</span></div></div>
+                </div>
+
+                <div class="row g-4">
+                    <div class="col-md-6">
+                        <h6 class="fw-bold text-success">Earnings</h6>
+                        <table class="table table-sm small mb-0">
+                            {% for label, amount in figures.earnings.items %}
+                            <tr><td>{{ label }}</td><td class="text-end">₹ {{ amount|floatformat:2 }}</td></tr>
+                            {% endfor %}
+                            <tr class="fw-bold"><td>Total earnings</td><td class="text-end">₹ {{ figures.total_earnings|floatformat:2 }}</td></tr>
+                        </table>
+                    </div>
+                    <div class="col-md-6">
+                        <h6 class="fw-bold text-danger">Deductions</h6>
+                        <table class="table table-sm small mb-0">
+                            {% for label, amount in figures.deductions.items %}
+                            <tr><td>{{ label }}</td><td class="text-end">₹ {{ amount|floatformat:2 }}</td></tr>
+                            {% endfor %}
+                            <tr class="fw-bold"><td>Total deductions</td><td class="text-end">₹ {{ figures.total_deductions|floatformat:2 }}</td></tr>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="d-flex justify-content-between align-items-center p-3 mt-4 rounded-3 {% if figures.net_payable < 0 %}bg-danger{% else %}bg-success{% endif %} bg-opacity-10">
+                    <span class="fw-bold">{% if figures.net_payable < 0 %}Net recoverable from employee{% else %}Net payable to employee{% endif %}</span>
+                    <span class="fs-5 fw-bold">₹ {{ figures.net_payable|floatformat:2 }}</span>
+                </div>
+
+                <h6 class="fw-bold mt-4 mb-2 text-muted small text-uppercase">Employer contributions (not paid to the employee)</h6>
+                <table class="table table-sm small mb-3">
+                    {% for label, amount in figures.employer.items %}
+                    <tr><td>{{ label }}</td><td class="text-end">₹ {{ amount|floatformat:2 }}</td></tr>
+                    {% endfor %}
+                </table>
+
+                <p class="text-muted extra-small mb-0">
+                    Leave encashment is calculated on statutory wages (₹ {{ figures.monthly_wages|floatformat:2 }} / 30 a day); ₹ {{ figures.tax_exempt_encashment|floatformat:2 }} of it is treated as tax-exempt.
+                    Gratuity is 15/26 of monthly statutory wages per year of service, capped at ₹20 lakh, and is tax-exempt.
+                </p>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

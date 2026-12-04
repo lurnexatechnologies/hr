@@ -72,11 +72,25 @@
                         </div>
                     </div>
 
-                    {% if can_edit %}
+                    {% if employee.OnboardingStatus == 'Terminated' and request.user.employee_id != employee.EmployeeID %}
+                    <div class="alert alert-danger border-0 text-start small py-2 px-3 mb-3" style="border-radius: 12px;">
+                        <i class="fa-solid fa-user-xmark me-1"></i>
+                        Employment terminated. Last working day: <strong>{{ employee.LastWorkingDate|default:"-" }}</strong>
+                    </div>
+                    {% endif %}
+
+                    {% if can_edit or can_terminate %}
                     <div class="d-grid gap-2">
+                        {% if can_edit %}
                         <a href="{% url 'edit_employee' employee.EmployeeID %}" class="btn btn-primary w-100 py-2 rounded-pill shadow-sm fw-bold smaller">
                             <i class="fa-solid fa-pen-to-square me-2"></i> Edit Record
                         </a>
+                        {% endif %}
+                        {% if can_terminate %}
+                        <a href="{% url 'terminate_employee' employee.EmployeeID %}" class="btn btn-outline-danger w-100 py-2 rounded-pill fw-bold smaller">
+                            <i class="fa-solid fa-user-xmark me-2"></i> Terminate Employment
+                        </a>
+                        {% endif %}
                     </div>
                     {% endif %}
                 </div>

@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% load feature_tags %}
 
 {% block title %}HR Attendance Dashboard - Kyro People{% endblock %}
 {% block nav_hr_attendance %}active{% endblock %}
@@ -26,6 +27,9 @@
                 </button>
                 <ul class="dropdown-menu border-0 shadow-sm rounded-4 mt-2">
                     <li><a class="dropdown-item py-2 fw-semibold" href="{% url 'download_attendance_report' %}?date={{ view_date }}"><i class="fa-solid fa-calendar-day me-2 text-success"></i> Export Today's Report</a></li>
+                    <li><a class="dropdown-item py-2 fw-semibold" href="#" data-bs-toggle="modal" data-bs-target="#exportRangeModal" data-export-mode="month"><i class="fa-solid fa-calendar me-2 text-warning"></i> Export by Month</a></li>
+                    <li><a class="dropdown-item py-2 fw-semibold" href="#" data-bs-toggle="modal" data-bs-target="#exportRangeModal" data-export-mode="range"><i class="fa-solid fa-calendar-week me-2 text-info"></i> Export Date Range</a></li>
+                    <li><hr class="dropdown-divider"></li>
                     <li><a class="dropdown-item py-2 fw-semibold" href="{% url 'download_attendance_report' %}?export=all"><i class="fa-solid fa-database me-2 text-primary"></i> Export All History</a></li>
                 </ul>
             </div>
@@ -42,6 +46,24 @@
     </div>
 
     <!-- Timing Status Alert -->
+    {% has_feature 'supermarket_pos' as show_pos_kiosk %}
+    {% if show_pos_kiosk %}
+    <div class="alert alert-info border-0 rounded-4 p-3 mb-4 d-flex align-items-center justify-content-between shadow-sm">
+        <div class="d-flex align-items-center">
+            <i class="fa-solid fa-cash-register text-info me-3 fs-4"></i>
+            <div>
+                <span class="fw-bold text-dark">Supermarket POS Clock-In &amp; Till Reconciliation Active</span>
+                <div class="small text-muted">POS Barcode / Terminal Punch Endpoint: <code>/attendance/api/pos-punch/</code> (Authenticate with Organization Device API Key)</div>
+            </div>
+        </div>
+        {% has_feature 'shift_roster' as show_roster_shortcut %}
+        {% if show_roster_shortcut %}
+        <a href="{% url 'shift_roster' %}" class="btn btn-sm btn-outline-primary rounded-pill px-3 fw-semibold">
+            <i class="fa-solid fa-calendar-week me-1"></i> Shift Roster
+        </a>
+        {% endif %}
+    </div>
+    {% endif %}
     <div class="row g-4 mb-4">
         <div class="col-md-6">
             <div class="alert bg-primary bg-opacity-10 border-0 rounded-4 p-3 mb-0 d-flex align-items-center h-100">
@@ -476,6 +498,63 @@
     </div>
 </div>
 
+<!-- Export by Month / Date Range Modal -->
+<div class="modal fade" id="exportRangeModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow-lg" style="border-radius: 24px;">
+            <div class="modal-header border-bottom-0 pt-4 px-4">
+                <h5 class="modal-title fw-bold">Export Attendance</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form action="{% url 'download_attendance_report' %}" method="GET" id="exportRangeForm">
+                <div class="modal-body px-4">
+                    <div class="btn-group w-100 mb-4" role="group">
+                        <input type="radio" class="btn-check" name="export_mode" id="exportModeMonth" value="month" checked>
+                        <label class="btn btn-outline-primary fw-semibold" for="exportModeMonth"><i class="fa-solid fa-calendar me-1"></i> By Month</label>
+                        <input type="radio" class="btn-check" name="export_mode" id="exportModeRange" value="range">
+                        <label class="btn btn-outline-primary fw-semibold" for="exportModeRange"><i class="fa-solid fa-calendar-week me-1"></i> Date Range</label>
+                    </div>
+
+                    <div id="exportMonthFields" class="mb-4">
+                        <label class="form-label small fw-bold text-muted">Month &amp; Year</label>
+                        <input type="month" name="month" id="exportMonth" class="form-control border-0 bg-light rounded-3 p-3" value="{{ today_str|slice:':7' }}" max="{{ today_str|slice:':7' }}" required>
+                        <div class="small text-muted mt-1">Covers the 1st to the last day of the month (up to today for the current month).</div>
+                    </div>
+
+                    <div id="exportRangeFields" class="row g-3 mb-4 d-none">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-muted">From</label>
+                            <input type="date" name="from" id="exportFrom" class="form-control border-0 bg-light rounded-3 p-3" max="{{ today_str }}" disabled>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-muted">To</label>
+                            <input type="date" name="to" id="exportTo" class="form-control border-0 bg-light rounded-3 p-3" value="{{ today_str }}" max="{{ today_str }}" disabled>
+                        </div>
+                        <div class="col-12 small text-muted mt-1">Up to 366 days per export.</div>
+                    </div>
+
+                    <label class="form-label small fw-bold text-muted">Report Type</label>
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="radio" name="report" id="reportSummary" value="summary" checked>
+                        <label class="form-check-label fw-semibold" for="reportSummary">Attendance Calculation (one row per employee)</label>
+                        <div class="small text-muted">Working days, present, WFH, paid/unpaid leave, holidays, absent, paid days, LOP days, total hours and attendance %.</div>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="report" id="reportDetail" value="detail">
+                        <label class="form-check-label fw-semibold" for="reportDetail">Daily Detail (one row per employee per day)</label>
+                        <div class="small text-muted">Date-wise status with clock-in, clock-out and hours.</div>
+                    </div>
+                </div>
+                <div class="modal-footer border-top-0 pb-4 px-4">
+                    <button type="submit" class="btn btn-primary rounded-pill w-100 py-3 fw-bold shadow-sm">
+                        <i class="fa-solid fa-file-arrow-down me-2"></i> Download CSV
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
 <!-- Set Geofencing Settings Modal -->
 <div class="modal fade" id="geofencingModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
@@ -541,6 +620,45 @@ document.addEventListener('DOMContentLoaded', function() {
                     filterItem.classList.add('d-none');
                 }
             });
+        });
+    }
+
+    // Export by Month / Date Range: only the active mode's inputs are enabled, so only they are submitted
+    const exportModal = document.getElementById('exportRangeModal');
+    const exportForm = document.getElementById('exportRangeForm');
+    if (exportModal && exportForm) {
+        const monthInput = document.getElementById('exportMonth');
+        const fromInput = document.getElementById('exportFrom');
+        const toInput = document.getElementById('exportTo');
+        const setExportMode = function(mode) {
+            const isMonth = mode !== 'range';
+            document.getElementById(isMonth ? 'exportModeMonth' : 'exportModeRange').checked = true;
+            document.getElementById('exportMonthFields').classList.toggle('d-none', !isMonth);
+            document.getElementById('exportRangeFields').classList.toggle('d-none', isMonth);
+            monthInput.disabled = !isMonth;
+            monthInput.required = isMonth;
+            fromInput.disabled = isMonth;
+            toInput.disabled = isMonth;
+            fromInput.required = !isMonth;
+            toInput.required = !isMonth;
+        };
+        document.querySelectorAll('input[name="export_mode"]').forEach(function(radio) {
+            radio.addEventListener('change', function() { setExportMode(this.value); });
+        });
+        exportModal.addEventListener('show.bs.modal', function(e) {
+            const trigger = e.relatedTarget;
+            setExportMode(trigger && trigger.getAttribute('data-export-mode') === 'range' ? 'range' : 'month');
+        });
+        fromInput.addEventListener('change', function() { toInput.min = this.value; });
+        exportForm.addEventListener('submit', function(e) {
+            if (!fromInput.disabled && fromInput.value && toInput.value && fromInput.value > toInput.value) {
+                e.preventDefault();
+                alert("The 'To' date cannot be before the 'From' date.");
+                return;
+            }
+            // The CSV downloads without leaving the page, so close the modal ourselves
+            const modal = bootstrap.Modal.getInstance(exportModal);
+            if (modal) modal.hide();
         });
     }
 });

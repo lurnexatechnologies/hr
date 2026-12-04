@@ -392,9 +392,17 @@
                                         <label class="text-muted small d-block">Employee Contribution %</label>
                                         <span class="fw-bold text-dark">{{ tax_pf_settings.EmployeePFPercent }}%</span>
                                     </div>
-                                    <div>
+                                    <div class="mb-2">
                                         <label class="text-muted small d-block">Employer Contribution %</label>
                                         <span class="fw-bold text-dark">{{ tax_pf_settings.EmployerPFPercent }}%</span>
+                                    </div>
+                                    <div class="mb-2">
+                                        <label class="text-muted small d-block">PF Wage Ceiling</label>
+                                        <span class="fw-bold text-dark">₹{{ tax_pf_settings.PFWageCeiling|floatformat:0 }}{% if tax_pf_settings.PFRestrictToCeiling %} (contributions capped){% endif %}</span>
+                                    </div>
+                                    <div>
+                                        <label class="text-muted small d-block">Labour Code 50% Wage Rule</label>
+                                        <span class="fw-bold text-dark">{% if tax_pf_settings.LabourCodeWages %}Applied{% if tax_pf_settings.SpecialAllowanceIsWage %} (special allowance counted as wages){% endif %}{% else %}Not applied{% endif %}</span>
                                     </div>
                                 </div>
                                 <div class="col-md-6 ps-md-4">
@@ -411,9 +419,13 @@
                                         <label class="text-muted small d-block">Standard Tax Regime</label>
                                         <span class="fw-bold text-dark">{{ tax_pf_settings.TaxRegime }}</span>
                                     </div>
-                                    <div>
-                                        <label class="text-muted small d-block">Standard Deduction</label>
+                                    <div class="mb-2">
+                                        <label class="text-muted small d-block">Standard Deduction (New Regime)</label>
                                         <span class="fw-bold text-dark">₹{{ tax_pf_settings.TaxStandardDeduction|floatformat:0 }}</span>
+                                    </div>
+                                    <div>
+                                        <label class="text-muted small d-block">Professional Tax State</label>
+                                        <span class="fw-bold text-dark">{% if tax_pf_settings.PTState %}{{ tax_pf_settings.PTState }}{% else %}Not set (using {{ default_pt_state }} slabs){% endif %}</span>
                                     </div>
                                 </div>
                             </div>
@@ -474,6 +486,25 @@
                                             <label class="form-label text-muted small fw-bold">Employer Contribution %</label>
                                             <input type="number" step="0.1" name="employer_pf_percent" class="form-control" value="{{ tax_pf_settings.EmployerPFPercent }}" required>
                                         </div>
+                                        <div class="mb-3">
+                                            <label class="form-label text-muted small fw-bold">PF Wage Ceiling (₹/month)</label>
+                                            <input type="number" step="1" min="0" name="pf_wage_ceiling" class="form-control" value="{{ tax_pf_settings.PFWageCeiling|floatformat:0 }}" required>
+                                            <small class="text-muted extra-small d-block mt-1">EPS and EDLI are always calculated on wages up to this ceiling.</small>
+                                        </div>
+                                        <div class="form-check form-switch mb-3">
+                                            <input class="form-check-input" type="checkbox" name="pf_restrict_to_ceiling" id="pfRestrictToCeiling" {% if tax_pf_settings.PFRestrictToCeiling %}checked{% endif %}>
+                                            <label class="form-check-label fw-bold text-muted small" for="pfRestrictToCeiling">Cap PF contributions at the wage ceiling</label>
+                                        </div>
+                                        <div class="form-check form-switch mb-3">
+                                            <input class="form-check-input" type="checkbox" name="labour_code_wages" id="labourCodeWages" {% if tax_pf_settings.LabourCodeWages %}checked{% endif %}>
+                                            <label class="form-check-label fw-bold text-muted small" for="labourCodeWages">Apply Labour Code 50% wage rule</label>
+                                            <small class="text-muted extra-small d-block mt-1">From 21 Nov 2025, PF, gratuity and leave encashment use Code wages: Basic plus allowances the Code doesn't exclude, and never less than half of gross pay.</small>
+                                        </div>
+                                        <div class="form-check form-switch mb-3">
+                                            <input class="form-check-input" type="checkbox" name="special_allowance_is_wage" id="specialAllowanceIsWage" {% if tax_pf_settings.SpecialAllowanceIsWage %}checked{% endif %}>
+                                            <label class="form-check-label fw-bold text-muted small" for="specialAllowanceIsWage">Count special allowance as wages</label>
+                                            <small class="text-muted extra-small d-block mt-1">Special allowance isn't on the Code's exclusion list, so it counts as wages by default. Turn off only on legal advice.</small>
+                                        </div>
                                     </div>
                                     <div class="col-md-6 ps-md-4">
                                         <h6 class="fw-bold mb-3"><i class="fa-solid fa-money-bill-wave text-muted me-1"></i> Tax & TDS Settings</h6>
@@ -484,13 +515,28 @@
                                         <div class="mb-3">
                                             <label class="form-label text-muted small fw-bold">Standard Tax Regime</label>
                                             <select name="tax_regime" class="form-select">
-                                                <option value="New Regime" {% if tax_pf_settings.TaxRegime == 'New Regime' %}selected{% endif %}>New Regime (FY 2024-25)</option>
+                                                <option value="New Regime" {% if tax_pf_settings.TaxRegime == 'New Regime' %}selected{% endif %}>New Regime (FY 2025-26 onwards)</option>
                                                 <option value="Old Regime" {% if tax_pf_settings.TaxRegime == 'Old Regime' %}selected{% endif %}>Old Regime</option>
                                             </select>
                                         </div>
                                         <div class="mb-3">
-                                            <label class="form-label text-muted small fw-bold">Standard Deduction Amount</label>
+                                            <label class="form-label text-muted small fw-bold">Standard Deduction (New Regime)</label>
                                             <input type="number" step="1000" name="tax_standard_deduction" class="form-control" value="{{ tax_pf_settings.TaxStandardDeduction }}" required>
+                                            <small class="text-muted extra-small d-block mt-1">The old regime always uses ₹50,000. Employees can be moved to a different regime on their profile.</small>
+                                        </div>
+                                        <div class="mb-3">
+                                            <label class="form-label text-muted small fw-bold">Professional Tax State</label>
+                                            <select name="pt_state" class="form-select">
+                                                <option value="" {% if not tax_pf_settings.PTState %}selected{% endif %}>Not set (use {{ default_pt_state }} slabs)</option>
+                                                {% for state in pt_state_choices %}
+                                                <option value="{{ state }}" {% if tax_pf_settings.PTState == state %}selected{% endif %}>{{ state }}</option>
+                                                {% endfor %}
+                                            </select>
+                                        </div>
+                                        <div class="mb-3">
+                                            <label class="form-label text-muted small fw-bold">Custom PT Slabs</label>
+                                            <input type="text" name="pt_custom_slabs" class="form-control" value="{{ tax_pf_settings.PTCustomSlabs }}" placeholder="15000:150, 20000:200">
+                                            <small class="text-muted extra-small d-block mt-1">Used when the state is "Custom". Each entry is "monthly gross above : PT amount".</small>
                                         </div>
                                     </div>
                                 </div>
@@ -534,6 +580,13 @@
                                                     <span class="fw-bold text-dark">{{ u.Email }}</span>
                                                 {% endif %}
                                             {% endfor %}
+                                            <form method="POST" class="mt-2" onsubmit="return confirm('Reset this officer\'s Payroll Vault credentials? They will unlock the vault with their login email or Employee ID and password.');">
+                                                {% csrf_token %}
+                                                <input type="hidden" name="action" value="reset_payroll_vault">
+                                                <button type="submit" class="btn btn-sm btn-outline-secondary" style="border-radius: 8px;">
+                                                    <i class="fa-solid fa-rotate-left me-1"></i> Reset vault credentials
+                                                </button>
+                                            </form>
                                         {% else %}
                                             <span class="text-muted small">None appointed</span>
                                         {% endif %}

@@ -12,7 +12,7 @@ class PFManagementView(FeatureRequiredMixin, LoginRequiredMixin, View):
     required_feature = 'pf_management'
     def dispatch(self, request, *args, **kwargs):
         user_permissions = getattr(request.user, 'permissions', [])
-        if 'payroll_access' not in user_permissions:
+        if 'pf_access' not in user_permissions and 'payroll_access' not in user_permissions:
             return redirect('forbidden_403')
         return super().dispatch(request, *args, **kwargs)
 
@@ -115,7 +115,7 @@ class UpdatePFDetailsView(FeatureRequiredMixin, LoginRequiredMixin, View):
     required_feature = 'pf_management'
     def dispatch(self, request, *args, **kwargs):
         user_permissions = getattr(request.user, 'permissions', [])
-        if 'payroll_access' not in user_permissions:
+        if 'pf_access' not in user_permissions and 'payroll_access' not in user_permissions:
             return redirect('forbidden_403')
         return super().dispatch(request, *args, **kwargs)
 
@@ -158,7 +158,7 @@ class MarkPFPaidView(FeatureRequiredMixin, LoginRequiredMixin, View):
     required_feature = 'pf_management'
     def dispatch(self, request, *args, **kwargs):
         user_permissions = getattr(request.user, 'permissions', [])
-        if 'payroll_access' not in user_permissions:
+        if 'pf_access' not in user_permissions and 'payroll_access' not in user_permissions:
             return redirect('forbidden_403')
         return super().dispatch(request, *args, **kwargs)
 

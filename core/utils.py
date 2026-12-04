@@ -177,8 +177,9 @@ def send_notification(employee_id, title, message, n_type='System', icon='fa-bel
                 'Policy': '/core/policies/',
                 'Resignation Request': '/workflows/resignation/approvals/',
                 'Resignation': '/workflows/resignation/',
+                'Termination': '/workflows/resignation/',
                 'Onboarding': '/employees/directory/',
-                'Offboarding': '/employees/directory/',
+                'Offboarding': '/employees/my-team/',
                 'Promotion': '/employees/profile/',
                 'Salary Revision': '/employees/profile/',
                 'Appraisal': '/core/okrs/',
@@ -589,6 +590,26 @@ def save_uploaded_file(uploaded_file, folder='uploads', org_id=None):
     return os.path.join(folder, filename).replace('\\', '/')
 
 
+def record_salary_revision(emp, new_salary, effective_date, source, letter_id=None):
+    """Set an employee's SalaryPA and keep an effective-dated record of the change in
+    SalaryRevisions, so payroll run for an earlier month can use the salary in effect then.
+    Updates emp in place; the caller saves it."""
+    previous = emp.get('SalaryPA')
+    emp['SalaryPA'] = str(new_salary)
+    if safe_float(previous) <= 0 or safe_float(new_salary) <= 0 or safe_float(previous) == safe_float(new_salary):
+        return
+    revision = {
+        'EffectiveDate': str(effective_date)[:10],
+        'PreviousSalaryPA': str(previous),
+        'SalaryPA': str(new_salary),
+        'Source': source,
+        'RecordedAt': get_local_now().isoformat(),
+    }
+    if letter_id:
+        revision['LetterID'] = letter_id
+    emp['SalaryRevisions'] = list(emp.get('SalaryRevisions') or []) + [revision]
+
+
 def apply_pending_hikes():
     from core.dynamodb_service import EmployeesTable, EmployeeLettersTable
     try:
@@ -613,7 +634,7 @@ def apply_pending_hikes():
                             hike_pct = float(hike_pct_str or 0)
                             if hike_pct > 0:
                                 new_salary = current_salary * (1 + hike_pct / 100)
-                                emp['SalaryPA'] = str(round(new_salary, 2))
+                                record_salary_revision(emp, round(new_salary, 2), eff_date, 'Hike Letter', letter.get('LetterID'))
                                 EmployeesTable.put_item(emp)
                             
                             letter['HikeApplied'] = True
@@ -651,8 +672,8 @@ def apply_pending_hikes():
                             if new_manager:
                                 emp['ReportingManager'] = new_manager
                             if new_salary:
-                                emp['SalaryPA'] = str(new_salary)
-                                
+                                record_salary_revision(emp, new_salary, eff_date, 'Promotion Letter', letter.get('LetterID'))
+
                             promo_history = emp.get('PromotionHistory', [])
                             promo_history.append({
                                 'Date': eff_date,
@@ -697,6 +718,44 @@ def can_act_on_request(user, record):
             KeyConditionExpression=Key('ManagerID').eq(my_id) & Key('EmployeeID').eq(record.get('EmployeeID'))))
     except Exception:
         return False
+
+
+# Exit states in which the employee stays on the rolls (directory, attendance, portal access)
+# until LastWorkingDate, and becomes an ex-employee the day after it.
+NOTICE_PERIOD_STATUSES = ('Accepted Resignation', 'Terminated')
+
+# Only employees in these states can be terminated: onboarded, and not already on their way out
+# for another reason (an accepted resignation can still be converted into a termination).
+TERMINABLE_STATUSES = ('Approved', 'Accepted Resignation')
+
+
+def get_termination_block_reason(user, employee, target_role):
+    """Why `user` may not terminate `employee` (whose system role is `target_role`), or None if they may.
+    Mirrors the resignation hierarchy: HR handles employees and managers, and only a Super admin
+    can act on an HR ADMIN. Nobody can terminate themselves or a Super admin."""
+    if not employee:
+        return "Employee not found."
+    actor_role = getattr(user, 'role', '')
+    target_role = (target_role or 'Employee').strip()
+    if employee.get('EmployeeID') == getattr(user, 'employee_id', None):
+        return "You cannot terminate your own employment."
+    if target_role.lower() in ('super admin', 'superadmin', 'platform admin', 'platform super admin'):
+        return "Super admin accounts cannot be terminated."
+    if target_role in ('HR ADMIN', 'HR') and actor_role != 'Super admin':
+        return "Only a Super admin can terminate an HR account."
+    status = employee.get('OnboardingStatus')
+    if status == 'Terminated':
+        return "This employee has already been terminated."
+    if status not in TERMINABLE_STATUSES:
+        return "Only active, onboarded employees can be terminated."
+    lwd_str = employee.get('LastWorkingDate')
+    if status == 'Accepted Resignation' and lwd_str:
+        try:
+            if get_local_date() > datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date():
+                return "This employee has already left the organization."
+        except ValueError:
+            pass
+    return None
 
 
 def email_in_use(email):
@@ -914,7 +973,7 @@ def can_add_employee(org_id):
     if not org_id:
         return True, ""
     from core.dynamodb_service import OrganizationsTable, EmployeesTable
-    from core.features import PLAN_LIMITS
+    from core.features import get_max_employees, normalize_plan, PLAN_CATALOG
     try:
         org = OrganizationsTable.get_item({'OrgID': org_id})
     except Exception:
@@ -924,8 +983,8 @@ def can_add_employee(org_id):
         # Fallback to true if organization details are not yet fully provisioned
         return True, ""
 
-    plan = org.get('Plan', 'basic')
-    max_emp = org.get('MaxEmployees') or PLAN_LIMITS.get(plan, {}).get('max_employees', 25)
+    plan = normalize_plan(org.get('Plan'))
+    max_emp = get_max_employees(org)
 
     try:
         current_count = len(EmployeesTable.scan(
@@ -936,36 +995,142 @@ def can_add_employee(org_id):
         current_count = 0
 
     if current_count >= max_emp:
-        return False, f"Employee limit ({max_emp}) reached for your {plan.title()} plan."
+        return False, f"Employee limit ({max_emp}) reached for your {PLAN_CATALOG.get(plan, {}).get('label', plan.title())} plan."
     return True, ""
+
+
+SYSTEM_ROLES = ('Employee', 'Manager', 'HR ADMIN', 'Super admin')
+
+AVAILABLE_SYSTEM_PERMISSIONS = [
+    ('employee_read', 'View Employee Directory & Profiles'),
+    ('employee_write', 'Add, Edit & Onboard Employees / Manage Assets & Letters'),
+    ('leave_approve', 'Approve Leave, WFH & Shift Roster Requests'),
+    ('expense_approve', 'Approve Expense & Reimbursement Claims'),
+    ('payroll_access', 'Manage & Process Payroll / Final Settlements'),
+    ('pf_access', 'Manage Statutory Compliance (PF / ESI)'),
+    ('historical_payroll_access', 'View Historical Payroll Records'),
+]
+
+
+def build_org_roles_dict(org):
+    """
+    Returns the complete dictionary of roles for an organization:
+    Always includes built-in system roles (Employee, Manager, HR ADMIN, Super admin),
+    merged with the organization's industry preset roles and any saved CustomRoles.
+    """
+    from core.features import get_org_features, PLAN_FEATURES, DEFAULT_PLAN
+
+    org_dict = org if isinstance(org, dict) else {}
+    org_features = list(get_org_features(org_dict)) if org_dict else list(PLAN_FEATURES[DEFAULT_PLAN])
+    org_features_set = set(org_features)
+
+    roles = {
+        'Employee': {
+            'Description': 'Standard Employee Role with Self-Service access.',
+            'Features': list(org_features),
+            'Policies': [],
+            'Permissions': [],
+            'wfh_allowed': True,
+            'max_wfh_per_month': 4,
+            'leave_quota_annual': 18,
+            'blackout_weekends': False,
+            'IsSystemRole': True,
+        },
+        'Manager': {
+            'Description': 'Department / Team Manager overseeing direct reports and team approvals.',
+            'Features': list(org_features),
+            'Policies': [],
+            'Permissions': ['employee_read', 'leave_approve'],
+            'wfh_allowed': True,
+            'max_wfh_per_month': 4,
+            'leave_quota_annual': 18,
+            'blackout_weekends': False,
+            'IsSystemRole': True,
+        },
+        'HR ADMIN': {
+            'Description': 'Human Resources Administrator managing workforce, onboarding, leaves, and HR operations.',
+            'Features': list(org_features),
+            'Policies': [],
+            'Permissions': ['employee_read', 'employee_write', 'leave_approve', 'expense_approve'],
+            'wfh_allowed': True,
+            'max_wfh_per_month': 4,
+            'leave_quota_annual': 18,
+            'blackout_weekends': False,
+            'IsSystemRole': True,
+        },
+        'Super admin': {
+            'Description': 'Organization Super Administrator with full tenant governance.',
+            'Features': list(org_features),
+            'Policies': [],
+            'Permissions': ['employee_read', 'employee_write', 'leave_approve', 'expense_approve', 'historical_payroll_access'],
+            'wfh_allowed': True,
+            'max_wfh_per_month': 31,
+            'leave_quota_annual': 30,
+            'blackout_weekends': False,
+            'IsSystemRole': True,
+        },
+    }
+
+    # Merge industry default roles
+    try:
+        from core.industry_templates import get_industry_profile
+        ind_profile = get_industry_profile(org_dict.get('IndustryType', 'SOFTWARE_IT'))
+        ind_roles = ind_profile.get('default_roles', {}) if ind_profile else {}
+        if isinstance(ind_roles, dict):
+            for r_name, r_cfg in ind_roles.items():
+                if r_name not in roles and isinstance(r_cfg, dict):
+                    merged = dict(r_cfg)
+                    merged.setdefault('Policies', [])
+                    merged.setdefault('Permissions', [])
+                    merged.setdefault('wfh_allowed', True)
+                    merged.setdefault('max_wfh_per_month', 4)
+                    merged.setdefault('leave_quota_annual', 18)
+                    merged.setdefault('blackout_weekends', False)
+                    merged['Features'] = list(org_features)
+                    merged['IsSystemRole'] = False
+                    roles[r_name] = merged
+    except Exception:
+        pass
+
+    # Overlay saved CustomRoles from org
+    saved_roles = org_dict.get('CustomRoles')
+    if isinstance(saved_roles, dict):
+        for r_name, r_cfg in saved_roles.items():
+            if not isinstance(r_cfg, dict):
+                continue
+            base = dict(roles.get(r_name, {
+                'Description': 'Custom Organization Role',
+                'Features': list(org_features),
+                'Policies': [],
+                'Permissions': [],
+                'wfh_allowed': True,
+                'max_wfh_per_month': 4,
+                'leave_quota_annual': 18,
+                'blackout_weekends': False,
+                'IsSystemRole': r_name in SYSTEM_ROLES,
+            }))
+            base.update(r_cfg)
+            base['IsSystemRole'] = r_name in SYSTEM_ROLES
+            if r_name == 'Super admin' or not r_cfg.get('FeaturesCustomized'):
+                base['Features'] = list(org_features)
+            else:
+                base['Features'] = [f for f in (r_cfg.get('Features') or []) if f in org_features_set]
+            if not r_cfg.get('PermissionsCustomized') and r_name in SYSTEM_ROLES:
+                # Preserve built-in baseline permissions alongside any extra stored ones
+                combined_perms = list(dict.fromkeys(list(roles[r_name]['Permissions']) + list(r_cfg.get('Permissions') or [])))
+                base['Permissions'] = combined_perms
+            roles[r_name] = base
+
+    return roles
 
 
 def get_organization_roles(org):
     """
-    Returns the roles decided by the Superadmin of the organization.
-    If CustomRoles is defined in org, returns the exact roles configured by the Superadmin.
-    Otherwise falls back to industry template default roles or standard default roles.
+    Returns all active role names for an organization (system roles + industry/custom roles).
     """
     if not org or not isinstance(org, dict):
-        return ['Employee', 'Manager', 'HR ADMIN', 'Super admin']
-
-    # 1. Custom roles defined by Superadmin in organization settings
-    custom_roles = org.get('CustomRoles')
-    if custom_roles and isinstance(custom_roles, dict) and len(custom_roles) > 0:
-        return list(custom_roles.keys())
-
-    # 2. Industry template default roles fallback
-    try:
-        from core.industry_templates import get_industry_profile
-        ind_profile = get_industry_profile(org.get('IndustryType', 'SOFTWARE_IT'))
-        ind_roles = ind_profile.get('default_roles', {})
-        if ind_roles and isinstance(ind_roles, dict) and len(ind_roles) > 0:
-            return list(ind_roles.keys())
-    except Exception:
-        pass
-
-    # 3. Standard fallback
-    return ['Employee', 'Manager', 'HR ADMIN', 'Super admin']
+        return list(SYSTEM_ROLES)
+    return list(build_org_roles_dict(org).keys())
 
 
 def resolve_workflow_step(employee_id, org_id, current_status=None, action='submit', request_type='leave_request'):

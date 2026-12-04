@@ -172,25 +172,29 @@ def lurnexa_settings(request):
                 try:
                     from core.dynamodb_service import LeaveRequestsTable, ExpensesTable, WFHRequestsTable, ResignationsTable, PayrollApprovalsTable, ReportingHierarchyTable
                     user_role = getattr(request.user, 'role', None)
-                    
-                    # Pending Certificates (HR ADMIN only)
-                    if user_role == 'HR ADMIN':
+                    user_perms = getattr(request.user, 'permissions', []) or []
+                    has_emp_write = 'employee_write' in user_perms
+                    has_leave_approve = 'leave_approve' in user_perms
+                    has_expense_approve = 'expense_approve' in user_perms
+
+                    # Pending Certificates & Onboarding (HR ADMIN, Super admin, or employee_write)
+                    if user_role in ['HR ADMIN', 'HR', 'Super admin'] or has_emp_write:
                         pending_certs_count = 0
                         pending_onboarding_count = 0
                         for emp in all_employees:
                             certs = emp.get('Certificates', [])
                             if isinstance(certs, list):
                                 pending_certs_count += sum(1 for c in certs if isinstance(c, dict) and c.get('Status') == 'Pending')
-                            
+
                             if emp.get('OnboardingStatus') == 'Pending Review':
                                 pending_onboarding_count += 1
-                                
+
                         data['pending_certificates_count'] = pending_certs_count
                         data['pending_onboarding_count'] = pending_onboarding_count
 
-                    # Get reportees for Manager
+                    # Get reportees for Manager / delegated approvers
                     my_reportees = []
-                    if user_role == 'Manager':
+                    if user_role == 'Manager' or has_leave_approve or has_expense_approve:
                         hierarchy = ReportingHierarchyTable.scan(
                             FilterExpression="ManagerID = :mid",
                             ExpressionAttributeValues={":mid": user_emp_id}
@@ -198,7 +202,7 @@ def lurnexa_settings(request):
                         my_reportees = [h.get('EmployeeID') for h in hierarchy]
 
                     # Pending Leaves (Uses 'Pending' status)
-                    if user_role in ['Manager', 'HR ADMIN', 'Super admin']:
+                    if user_role in ['Manager', 'HR ADMIN', 'HR', 'Super admin'] or has_leave_approve:
                         all_leaves = LeaveRequestsTable.scan(
                             FilterExpression="OrgID = :oid",
                             ExpressionAttributeValues={":oid": org_id}
@@ -209,19 +213,19 @@ def lurnexa_settings(request):
                             emp_id = l.get('EmployeeID')
                             if (st.startswith('Pending') or st == 'Submitted') and emp_id != user_emp_id:
                                 app_id = l.get('ApproverID')
-                                if user_role == 'HR ADMIN':
+                                if user_role in ['HR ADMIN', 'HR']:
                                     if st != 'Pending Super admin Approval' and (not app_id or app_id == user_emp_id or f"Pending {user_role}" in st or st == 'Pending'):
                                         count_l += 1
                                 elif user_role == 'Super admin':
                                     if not app_id or app_id == user_emp_id or f"Pending {user_role}" in st or st == 'Pending':
                                         count_l += 1
-                                elif user_role == 'Manager':
+                                else:
                                     if app_id == user_emp_id or emp_id in my_reportees:
                                         count_l += 1
                         data['pending_leaves_count'] = count_l
-                        
+
                     # Pending Expenses
-                    if user_role in ['Manager', 'HR ADMIN', 'Super admin']:
+                    if user_role in ['Manager', 'HR ADMIN', 'HR', 'Super admin'] or has_expense_approve:
                         all_expenses = ExpensesTable.scan(
                             FilterExpression="OrgID = :oid",
                             ExpressionAttributeValues={":oid": org_id}
@@ -231,20 +235,17 @@ def lurnexa_settings(request):
                             st = str(exp.get('Status', ''))
                             app_id = exp.get('ApproverID')
                             exp_emp = exp.get('EmployeeID')
-                            if st.startswith('Pending') or st == 'Manager Approved':
-                                if user_role in ['HR ADMIN', 'Super admin']:
+                            if (st.startswith('Pending') or st == 'Manager Approved') and exp_emp != user_emp_id:
+                                if user_role in ['HR ADMIN', 'HR', 'Super admin']:
                                     if not app_id or app_id == user_emp_id or f"Pending {user_role}" in st or st in ['Manager Approved', 'Pending HR ADMIN Approval']:
                                         count_e += 1
-                                elif user_role == 'Manager':
-                                    # Count only this manager's own reportees, matching the
-                                    # approvals list. Keying off the status text counted every
-                                    # employee in the org, so the badge disagreed with the page.
+                                else:
                                     if app_id == user_emp_id or exp_emp in my_reportees:
                                         count_e += 1
                         data['pending_expenses_count'] = count_e
-                        
+
                     # Pending WFH
-                    if user_role in ['Manager', 'HR ADMIN', 'Super admin']:
+                    if user_role in ['Manager', 'HR ADMIN', 'HR', 'Super admin'] or has_leave_approve:
                         all_wfh = WFHRequestsTable.scan(
                             FilterExpression="OrgID = :oid",
                             ExpressionAttributeValues={":oid": org_id}
@@ -254,12 +255,11 @@ def lurnexa_settings(request):
                             st = str(w.get('Status', ''))
                             app_id = w.get('ApproverID')
                             wfh_emp = w.get('EmployeeID')
-                            if st.startswith('Pending'):
-                                if user_role in ['HR ADMIN', 'Super admin']:
+                            if st.startswith('Pending') and wfh_emp != user_emp_id:
+                                if user_role in ['HR ADMIN', 'HR', 'Super admin']:
                                     if not app_id or app_id == user_emp_id or f"Pending {user_role}" in st or st in ['Pending HR ADMIN Approval', 'Pending Manager Approval']:
                                         count_w += 1
-                                elif user_role == 'Manager':
-                                    # Same reasoning as expenses above.
+                                else:
                                     if app_id == user_emp_id or wfh_emp in my_reportees:
                                         count_w += 1
                         data['pending_wfh_count'] = count_w

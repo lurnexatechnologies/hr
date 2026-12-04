@@ -179,6 +179,7 @@ class AuthSecurityTests(TestCase):
             '/workflows/expenses/pay/EMP1/R1/',
             '/workflows/resignation/process/EMP1/approve/',
             '/workflows/resignation/delete/EMP1/',
+            '/workflows/terminations/EMP1/revoke/',
             '/workflows/wfh/approve/EMP1/R1/',
             '/workflows/wfh/reject/EMP1/R1/',
             '/employees/toggle-active/EMP1/',

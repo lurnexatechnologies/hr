@@ -172,170 +172,212 @@
                 </a>
             </div>
             {% endif %}
-            
-            {% if request.user.role == 'HR ADMIN' or request.user.role == 'Super admin' %}
-            {% has_feature 'employee_directory' as show_employees %}
-            {% if show_employees %}
-            <div class="nav-item">
-                <a href="{% url 'employee_directory' %}" class="nav-link {% block nav_employees %}{% endblock %}">
-                    <i class="fa-solid fa-users"></i> Employees
-                </a>
-            </div>
-            {% endif %}
-            {% has_feature 'attendance' as show_hr_attendance %}
-            {% if show_hr_attendance %}
-            <div class="nav-item">
-                <a href="{% url 'hr_attendance' %}" class="nav-link {% block nav_hr_attendance %}{% endblock %}">
-                    <i class="fa-solid fa-clipboard-user"></i> Attendance Dashboard
-                </a>
-            </div>
-            {% endif %}
-            {% has_feature 'field_sales_tracking' as show_sales_tracking %}
-            {% if show_sales_tracking %}
-            <div class="nav-item">
-                <a href="{% url 'sales_live_tracking_dashboard' %}" class="nav-link {% block nav_sales_tracking %}{% endblock %}">
-                    <i class="fa-solid fa-location-dot"></i> Live Sales Tracking
-                </a>
-            </div>
-            {% endif %}
-            {% has_feature 'resignation_workflow' as show_resignation_approvals %}
-            {% if show_resignation_approvals %}
-            <div class="nav-item">
-                <a href="{% url 'resignation_approvals' %}" class="nav-link {% block nav_resignation_hr %}{% endblock %}">
-                    <i class="fa-solid fa-file-signature"></i> Resignation Approval
-                    {% if pending_resignations_count > 0 %}
-                    <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_resignations_count }}</span>
-                    {% endif %}
-                </a>
-            </div>
-            {% endif %}
-            {% if 'pf_access' in request.user.permissions %}
-            {% has_feature 'pf_management' as show_pf_management %}
-            {% if show_pf_management %}
-            <div class="nav-item">
-                <a href="{% url 'pf_management' %}" class="nav-link {% block nav_pf_hr %}{% endblock %}">
-                    <i class="fa-solid fa-file-invoice"></i> PF Management
-                </a>
-            </div>
-            {% endif %}
-            {% endif %}
+
+            {% if request.user.role != 'Platform Admin' %}
+            <!-- Workforce & HR Administration (Role OR Delegated Permission + Feature Check) -->
+            {% if request.user.role == 'HR ADMIN' or request.user.role == 'HR' or request.user.role == 'Super admin' or 'employee_read' in request.user.permissions or 'employee_write' in request.user.permissions %}
+                {% has_feature 'employee_directory' as show_employees %}
+                {% if show_employees %}
+                <div class="nav-item">
+                    <a href="{% url 'employee_directory' %}" class="nav-link {% block nav_employees %}{% endblock %}">
+                        <i class="fa-solid fa-users"></i> Employees
+                    </a>
+                </div>
+                {% endif %}
+                {% has_feature 'alumni_management' as show_alumni %}
+                {% if show_alumni %}
+                <div class="nav-item">
+                    <a href="{% url 'ex_employee_directory' %}" class="nav-link {% block nav_ex_employees %}{% endblock %}">
+                        <i class="fa-solid fa-user-graduate"></i> Alumni Directory
+                    </a>
+                </div>
+                {% endif %}
             {% endif %}
 
-            {% if request.user.role == 'Manager' or request.user.role == 'HR ADMIN' or request.user.role == 'Super admin' %}
-            <!-- Manager Menu -->
-            {% has_feature 'leave_management' as show_leave_approvals %}
-            {% if show_leave_approvals %}
-            <div class="nav-item">
-                <a href="{% url 'leave_approvals' %}" class="nav-link {% block nav_leave_approvals %}{% endblock %}">
-                    <i class="fa-solid fa-calendar-check"></i> Leave Approvals
-                    {% if pending_leaves_count > 0 %}
-                    <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_leaves_count }}</span>
-                    {% endif %}
-                </a>
-            </div>
+            {% if request.user.role == 'HR ADMIN' or request.user.role == 'HR' or request.user.role == 'Super admin' or 'employee_write' in request.user.permissions %}
+                {% has_feature 'onboarding' as show_onboarding %}
+                {% if show_onboarding %}
+                <div class="nav-item">
+                    <a href="{% url 'onboarding_requests' %}" class="nav-link {% block nav_onboarding %}{% endblock %}">
+                        <i class="fa-solid fa-user-check"></i> Onboarding Verification
+                        {% if pending_onboarding_count > 0 %}
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_onboarding_count }}</span>
+                        {% endif %}
+                    </a>
+                </div>
+                {% endif %}
+                {% has_feature 'attendance' as show_hr_attendance %}
+                {% if show_hr_attendance %}
+                <div class="nav-item">
+                    <a href="{% url 'hr_attendance' %}" class="nav-link {% block nav_hr_attendance %}{% endblock %}">
+                        <i class="fa-solid fa-clipboard-user"></i> Attendance Dashboard
+                    </a>
+                </div>
+                {% endif %}
+                {% has_feature 'asset_management' as show_asset_management %}
+                {% if show_asset_management %}
+                <div class="nav-item">
+                    <a href="{% url 'asset_management' %}" class="nav-link {% block nav_asset_management %}{% endblock %}">
+                        <i class="fa-solid fa-cubes"></i> Asset Management
+                    </a>
+                </div>
+                {% endif %}
+                {% has_feature 'hr_letters' as show_hr_letters %}
+                {% if show_hr_letters %}
+                <div class="nav-item">
+                    <a href="{% url 'hr_generate_letter' %}" class="nav-link {% block nav_documents %}{% endblock %}">
+                        <i class="fa-solid fa-file-invoice"></i> Generate Letters
+                    </a>
+                </div>
+                {% endif %}
+                {% has_feature 'ess_portal' as show_certificate_approvals %}
+                {% if show_certificate_approvals %}
+                <div class="nav-item">
+                    <a href="{% url 'certificate_approvals' %}" class="nav-link {% block nav_certificate_approvals %}{% endblock %}">
+                        <i class="fa-solid fa-stamp"></i> Certificate Approvals
+                        {% if pending_certificates_count > 0 %}
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_certificates_count }}</span>
+                        {% endif %}
+                    </a>
+                </div>
+                {% endif %}
+                {% has_feature 'resignation_workflow' as show_resignation_approvals %}
+                {% if show_resignation_approvals %}
+                <div class="nav-item">
+                    <a href="{% url 'resignation_approvals' %}" class="nav-link {% block nav_resignation_hr %}{% endblock %}">
+                        <i class="fa-solid fa-file-signature"></i> Resignation Approval
+                        {% if pending_resignations_count > 0 %}
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_resignations_count }}</span>
+                        {% endif %}
+                    </a>
+                </div>
+                <div class="nav-item">
+                    <a href="{% url 'terminations' %}" class="nav-link {% block nav_terminations %}{% endblock %}">
+                        <i class="fa-solid fa-user-xmark"></i> Terminations
+                    </a>
+                </div>
+                {% endif %}
             {% endif %}
-            {% has_feature 'expense_management' as show_expense_approvals %}
-            {% if show_expense_approvals %}
-            <div class="nav-item">
-                <a href="{% url 'expense_approvals' %}" class="nav-link {% block nav_expense_approvals %}{% endblock %}">
-                    <i class="fa-solid fa-file-invoice-dollar"></i> Expense Approvals
-                    {% if pending_expenses_count > 0 %}
-                    <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_expenses_count }}</span>
-                    {% endif %}
-                </a>
-            </div>
+
+            {% if request.user.role == 'HR ADMIN' or request.user.role == 'HR' or request.user.role == 'Super admin' or request.user.role == 'Manager' or 'employee_read' in request.user.permissions or 'employee_write' in request.user.permissions %}
+                {% has_feature 'field_sales_tracking' as show_sales_tracking %}
+                {% if show_sales_tracking %}
+                <div class="nav-item">
+                    <a href="{% url 'sales_live_tracking_dashboard' %}" class="nav-link {% block nav_sales_tracking %}{% endblock %}">
+                        <i class="fa-solid fa-location-dot"></i> Live Sales Tracking
+                    </a>
+                </div>
+                {% endif %}
             {% endif %}
-            {% has_feature 'wfh_requests' as show_wfh_approvals %}
-            {% if show_wfh_approvals %}
-            <div class="nav-item">
-                <a href="{% url 'wfh_approvals' %}" class="nav-link {% block nav_wfh_approvals %}{% endblock %}">
-                    <i class="fa-solid fa-house-laptop"></i> WFH Approvals
-                    {% if pending_wfh_count > 0 %}
-                    <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_wfh_count }}</span>
-                    {% endif %}
-                </a>
-            </div>
+
+            {% if request.user.role == 'Manager' or request.user.role == 'HR ADMIN' or request.user.role == 'HR' or request.user.role == 'Super admin' or 'leave_approve' in request.user.permissions or 'employee_write' in request.user.permissions %}
+                {% has_feature 'shift_roster' as show_shift_roster_mgmt %}
+                {% if show_shift_roster_mgmt %}
+                <div class="nav-item">
+                    <a href="{% url 'shift_roster' %}" class="nav-link {% block nav_shift_roster %}{% endblock %}">
+                        <i class="fa-solid fa-calendar-week"></i> Shift Roster
+                    </a>
+                </div>
+                {% endif %}
             {% endif %}
-            {% if request.user.role == 'HR ADMIN' %}
-            {% has_feature 'ess_portal' as show_certificate_approvals %}
-            {% if show_certificate_approvals %}
-            <div class="nav-item">
-                <a href="{% url 'certificate_approvals' %}" class="nav-link {% block nav_certificate_approvals %}{% endblock %}">
-                    <i class="fa-solid fa-stamp"></i> Certificate Approvals
-                    {% if pending_certificates_count > 0 %}
-                    <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_certificates_count }}</span>
-                    {% endif %}
-                </a>
-            </div>
+
+            <!-- Approvals (Role OR Delegated Approval Permissions + Feature Check) -->
+            {% if request.user.role == 'Manager' or request.user.role == 'HR ADMIN' or request.user.role == 'HR' or request.user.role == 'Super admin' or 'leave_approve' in request.user.permissions %}
+                {% has_feature 'leave_management' as show_leave_approvals %}
+                {% if show_leave_approvals %}
+                <div class="nav-item">
+                    <a href="{% url 'leave_approvals' %}" class="nav-link {% block nav_leave_approvals %}{% endblock %}">
+                        <i class="fa-solid fa-calendar-check"></i> Leave Approvals
+                        {% if pending_leaves_count > 0 %}
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_leaves_count }}</span>
+                        {% endif %}
+                    </a>
+                </div>
+                {% endif %}
+                {% has_feature 'wfh_requests' as show_wfh_approvals %}
+                {% if show_wfh_approvals %}
+                <div class="nav-item">
+                    <a href="{% url 'wfh_approvals' %}" class="nav-link {% block nav_wfh_approvals %}{% endblock %}">
+                        <i class="fa-solid fa-house-laptop"></i> WFH Approvals
+                        {% if pending_wfh_count > 0 %}
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_wfh_count }}</span>
+                        {% endif %}
+                    </a>
+                </div>
+                {% endif %}
             {% endif %}
+
+            {% if request.user.role == 'Manager' or request.user.role == 'HR ADMIN' or request.user.role == 'HR' or request.user.role == 'Super admin' or 'expense_approve' in request.user.permissions %}
+                {% has_feature 'expense_management' as show_expense_approvals %}
+                {% if show_expense_approvals %}
+                <div class="nav-item">
+                    <a href="{% url 'expense_approvals' %}" class="nav-link {% block nav_expense_approvals %}{% endblock %}">
+                        <i class="fa-solid fa-file-invoice-dollar"></i> Expense Approvals
+                        {% if pending_expenses_count > 0 %}
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_expenses_count }}</span>
+                        {% endif %}
+                    </a>
+                </div>
+                {% endif %}
             {% endif %}
-            {% if request.user.role == 'HR ADMIN' or request.user.role == 'Super admin' %}
-            {% has_feature 'hr_letters' as show_hr_letters %}
-            {% if show_hr_letters %}
-            <div class="nav-item">
-                <a href="{% url 'hr_generate_letter' %}" class="nav-link {% block nav_documents %}{% endblock %}">
-                    <i class="fa-solid fa-file-invoice"></i> Generate Letters
-                </a>
-            </div>
-            {% endif %}
-            {% endif %}
+
+            <!-- Payroll, Statutory & Flexible Industry Payroll (Works for ANY Role with Permission + Feature) -->
             {% has_feature 'payroll' as show_payroll %}
             {% if show_payroll %}
-            {% if request.user.role == 'Super admin' %}
-            <div class="nav-item">
-                <a href="{% url 'payroll_approval_list' %}" class="nav-link {% block nav_payroll_approvals %}{% endblock %}">
-                    <i class="fa-solid fa-sack-dollar"></i> Payroll Approvals
-                    {% if pending_payroll_count > 0 %}
-                    <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_payroll_count }}</span>
-                    {% endif %}
-                </a>
-            </div>
-            {% endif %}
-            {% if 'payroll_access' in request.user.permissions %}
-            <div class="nav-item">
-                <a href="{% url 'manage_payroll' %}" class="nav-link {% block nav_manage_payroll %}{% endblock %}">
-                    <i class="fa-solid fa-sack-dollar"></i> Payroll Management
-                </a>
-            </div>
-            {% endif %}
-            {% if request.user.role == 'Super admin' or request.user.role == 'HR ADMIN' %}
-            <div class="nav-item">
-                <a href="{% url 'manage_payroll_config' %}" class="nav-link {% block nav_manage_payroll_config %}{% endblock %}">
-                    <i class="fa-solid fa-calculator text-indigo"></i> Industry Payroll Rates
-                </a>
-            </div>
-            {% endif %}
-            {% if request.user.role == 'Super admin' or 'historical_payroll_access' in request.user.permissions %}
-            <div class="nav-item">
-                <a href="{% url 'historical_payroll' %}" class="nav-link {% block nav_historical_payroll %}{% endblock %}">
-                    <i class="fa-solid fa-clock-rotate-left"></i> Historical Payroll
-                </a>
-            </div>
-            {% endif %}
-            {% endif %}
-            {% if request.user.role == 'HR ADMIN' %}
-            {% has_feature 'onboarding' as show_onboarding %}
-            {% if show_onboarding %}
-            <div class="nav-item">
-                <a href="{% url 'onboarding_requests' %}" class="nav-link {% block nav_onboarding %}{% endblock %}">
-                    <i class="fa-solid fa-user-check"></i> Onboarding Verification
-                    {% if pending_onboarding_count > 0 %}
-                    <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_onboarding_count }}</span>
-                    {% endif %}
-                </a>
-            </div>
-            {% endif %}
-            {% has_feature 'asset_management' as show_asset_management %}
-            {% if show_asset_management %}
-            <div class="nav-item">
-                <a href="{% url 'asset_management' %}" class="nav-link {% block nav_asset_management %}{% endblock %}">
-                    <i class="fa-solid fa-cubes"></i> Asset Management
-                </a>
-            </div>
-            {% endif %}
+                {% if request.user.role == 'Super admin' %}
+                <div class="nav-item">
+                    <a href="{% url 'payroll_approval_list' %}" class="nav-link {% block nav_payroll_approvals %}{% endblock %}">
+                        <i class="fa-solid fa-sack-dollar"></i> Payroll Approvals
+                        {% if pending_payroll_count > 0 %}
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size: 0.7rem;">{{ pending_payroll_count }}</span>
+                        {% endif %}
+                    </a>
+                </div>
+                {% endif %}
+                {% if 'payroll_access' in request.user.permissions %}
+                <div class="nav-item">
+                    <a href="{% url 'manage_payroll' %}" class="nav-link {% block nav_manage_payroll %}{% endblock %}">
+                        <i class="fa-solid fa-sack-dollar"></i> Payroll Management
+                    </a>
+                </div>
+                <div class="nav-item">
+                    <a href="{% url 'final_settlements' %}" class="nav-link {% block nav_final_settlements %}{% endblock %}">
+                        <i class="fa-solid fa-handshake"></i> Final Settlements
+                    </a>
+                </div>
+                {% endif %}
+                {% if request.user.role == 'Super admin' or 'historical_payroll_access' in request.user.permissions %}
+                <div class="nav-item">
+                    <a href="{% url 'historical_payroll' %}" class="nav-link {% block nav_historical_payroll %}{% endblock %}">
+                        <i class="fa-solid fa-clock-rotate-left"></i> Historical Payroll
+                    </a>
+                </div>
+                {% endif %}
             {% endif %}
 
-            {% if request.user.role == 'HR ADMIN' or request.user.role == 'Super admin' %}
+            {% has_feature 'flexible_industry_payroll' as show_flex_payroll %}
+            {% if show_flex_payroll %}
+                {% if request.user.role == 'Super admin' or request.user.role == 'HR ADMIN' or request.user.role == 'HR' or 'payroll_access' in request.user.permissions %}
+                <div class="nav-item">
+                    <a href="{% url 'manage_payroll_config' %}" class="nav-link {% block nav_manage_payroll_config %}{% endblock %}">
+                        <i class="fa-solid fa-calculator text-indigo"></i> Industry Payroll Rates
+                    </a>
+                </div>
+                {% endif %}
+            {% endif %}
+
+            {% has_feature 'pf_management' as show_pf_management %}
+            {% if show_pf_management %}
+                {% if 'pf_access' in request.user.permissions or 'payroll_access' in request.user.permissions %}
+                <div class="nav-item">
+                    <a href="{% url 'pf_management' %}" class="nav-link {% block nav_pf_hr %}{% endblock %}">
+                        <i class="fa-solid fa-file-invoice"></i> PF Management
+                    </a>
+                </div>
+                {% endif %}
+            {% endif %}
+
+            {% if request.user.role == 'HR ADMIN' or request.user.role == 'HR' or request.user.role == 'Super admin' %}
             <div class="nav-item">
                 <a href="{% url 'manage_roles' %}" class="nav-link {% block nav_manage_roles %}{% endblock %}">
                     <i class="fa-solid fa-user-shield text-indigo"></i> Role & Permissions
@@ -351,11 +393,14 @@
                 <span style="font-size: 0.75rem; font-weight: 600; color: #a3aed1; text-transform: uppercase;">Self Service</span>
             </div>
             {% if request.user.role != 'Super admin' %}
+            {% has_feature 'ess_portal' as show_ess_profile %}
+            {% if show_ess_profile %}
             <div class="nav-item">
                 <a href="{% url 'employee_profile' request.user.employee_id %}" class="nav-link {% block nav_profile %}{% endblock %}">
                     <i class="fa-solid fa-user"></i> My Profile
                 </a>
             </div>
+            {% endif %}
             {% endif %}
             {% if request.user.role != 'Super admin' %}
             {% has_feature 'payslips' as show_payslips %}
@@ -368,11 +413,14 @@
             {% endif %}
             {% endif %}
             {% if request.user.role != 'Super admin' %}
+            {% has_feature 'employee_directory' as show_my_team %}
+            {% if show_my_team %}
             <div class="nav-item">
                 <a href="{% url 'my_team' %}" class="nav-link {% block nav_team %}{% endblock %}">
                     <i class="fa-solid fa-people-group"></i> My Team
                 </a>
             </div>
+            {% endif %}
             {% endif %}
             {% if request.user.role != 'Super admin' %}
             {% has_feature 'leave_management' as show_my_leave %}
@@ -398,6 +446,14 @@
             <div class="nav-item">
                 <a href="{% url 'attendance_history' %}" class="nav-link {% block nav_attendance %}{% endblock %}">
                     <i class="fa-solid fa-clock"></i> Attendance
+                </a>
+            </div>
+            {% endif %}
+            {% has_feature 'shift_roster' as show_my_shift_swap %}
+            {% if show_my_shift_swap %}
+            <div class="nav-item">
+                <a href="{% url 'shift_swap' %}" class="nav-link {% block nav_shift_swap %}{% endblock %}">
+                    <i class="fa-solid fa-arrows-rotate"></i> Shift Swaps
                 </a>
             </div>
             {% endif %}
@@ -437,11 +493,14 @@
             <div class="nav-item mt-4 mb-2 ps-4">
                 <span style="font-size: 0.75rem; font-weight: 600; color: #a3aed1; text-transform: uppercase;">Documents</span>
             </div>
+            {% has_feature 'ess_portal' as show_policies %}
+            {% if show_policies %}
             <div class="nav-item">
                 <a href="{% url 'policies' %}" class="nav-link {% block nav_policies %}{% endblock %}">
                     <i class="fa-solid fa-shield-halved"></i> Policies
                 </a>
             </div>
+            {% endif %}
             {% if request.user.role == 'Super admin' %}
             <div class="nav-item">
                 <a href="{% url 'tenant_billing_dashboard' %}" class="nav-link {% block nav_tenant_billing %}{% endblock %}">
@@ -460,11 +519,14 @@
             {% endif %}
             {% endif %}
 
+            {% has_feature 'helpdesk_tickets' as show_tickets %}
+            {% if show_tickets %}
             <div class="nav-item">
                 <a href="{% url 'ticket_list' %}" class="nav-link {% block nav_tickets %}{% endblock %}">
                     <i class="fa-solid fa-headset text-indigo"></i> Helpdesk & Tickets
                 </a>
             </div>
+            {% endif %}
             {% endif %}
         </div>
         <div class="mt-auto p-3">
@@ -545,7 +607,7 @@
                         </div>
                         <div class="user-info">
                             <span class="user-name" style="color: var(--brand-color);">{{ request.user.first_name }} {{ request.user.last_name }}</span>
-                            <span class="user-role">{{ request.user.role }}</span>
+                            <span class="user-role">{{ request.user.raw_role|default:request.user.role }}</span>
                         </div>
                         <i class="fa-solid fa-chevron-down ms-2 text-muted" style="font-size: 0.8rem;"></i>
                     </div>

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% load employee_filters %}
+{% load feature_tags %}
 
 {% block title %}Employee Directory & Organization Hierarchy - Kyro People{% endblock %}
 {% block nav_employees %}active{% endblock %}
@@ -140,12 +141,17 @@
         <h2 class="page-title mb-1">Employee Directory & Organization Hierarchy</h2>
         <p class="text-muted mb-0">Department-wise split and dynamic top-to-bottom reporting tree diagram.</p>
     </div>
-    {% if request.user.role == 'HR ADMIN' or request.user.role == 'Super admin' %}
     <div class="d-flex gap-2">
+        {% has_feature 'alumni_management' as show_alumni_btn %}
+        {% if show_alumni_btn %}
+        {% if request.user.role == 'HR ADMIN' or request.user.role == 'Super admin' or 'employee_read' in request.user.permissions or 'employee_write' in request.user.permissions %}
         <a href="{% url 'ex_employee_directory' %}" class="btn btn-outline-secondary shadow-sm rounded-3"><i class="fa-solid fa-user-xmark me-2"></i> Ex-Employees</a>
+        {% endif %}
+        {% endif %}
+        {% if request.user.role == 'HR ADMIN' or request.user.role == 'Super admin' or 'employee_write' in request.user.permissions %}
         <a href="{% url 'add_employee' %}" class="btn btn-indigo shadow-sm rounded-3"><i class="fa-solid fa-user-plus me-2"></i> Add Employee</a>
+        {% endif %}
     </div>
-    {% endif %}
 </div>
 
 <!-- Search & Nav Tabs Bar -->

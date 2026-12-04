@@ -16,7 +16,7 @@ from core.dynamodb_service import (
     UsersTable, LoginHistoryTable, PayrollApprovalsTable, OKRsTable,
     AppraisalCyclesTable, AppraisalsTable, PolicyAcknowledgementsTable
 )
-from core.utils import send_notification, refresh_monthly_leaves, get_initial_leave_balance, safe_float, get_local_date, get_local_now, get_org_name
+from core.utils import send_notification, refresh_monthly_leaves, get_initial_leave_balance, safe_float, get_local_date, get_local_now, get_org_name, NOTICE_PERIOD_STATUSES
 
 class HRDashboardView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
     required_feature = 'ess_portal'
@@ -52,7 +52,7 @@ class HRDashboardView(FeatureRequiredMixin, HRRequiredMixin, TemplateView):
             is_active_view = True
             if status in ['Resigned', 'Pending Review', 'Rejected', 'Pending']:
                 is_active_view = False
-            elif status == 'Accepted Resignation' and lwd_str:
+            elif status in NOTICE_PERIOD_STATUSES and lwd_str:
                 try:
                     lwd = datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date()
                     if today_date > lwd:
@@ -313,7 +313,7 @@ class ManagerDashboardView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateV
                     
                     if not is_active: continue
                     if status in ['Resigned', 'Pending Review', 'Rejected', 'Pending']: continue
-                    if status == 'Accepted Resignation' and lwd_str:
+                    if status in NOTICE_PERIOD_STATUSES and lwd_str:
                         try:
                             lwd = datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date()
                             if datetime.date.today() > lwd: continue
@@ -541,8 +541,17 @@ class OrganizationSettingsView(FeatureRequiredMixin, SuperAdminRequiredMixin, Te
                     'EmployerPFPercent': org.get('EmployerPFPercent', 12.0),
                     'TDSEnabled': org.get('TDSEnabled', True),
                     'TaxRegime': org.get('TaxRegime', 'New Regime'),
-                    'TaxStandardDeduction': org.get('TaxStandardDeduction', 75000.0)
+                    'TaxStandardDeduction': org.get('TaxStandardDeduction', 75000.0),
+                    'PFWageCeiling': org.get('PFWageCeiling', 15000),
+                    'PFRestrictToCeiling': org.get('PFRestrictToCeiling', False),
+                    'LabourCodeWages': org.get('LabourCodeWages', True),
+                    'SpecialAllowanceIsWage': org.get('SpecialAllowanceIsWage', True),
+                    'PTState': org.get('PTState') or '',
+                    'PTCustomSlabs': org.get('PTCustomSlabs', ''),
                 }
+                from payroll.statutory import PT_STATE_CHOICES, DEFAULT_PT_STATE
+                context['pt_state_choices'] = PT_STATE_CHOICES
+                context['default_pt_state'] = DEFAULT_PT_STATE
 
                 # Custom Organization Official Stamp
                 import os, time
@@ -683,6 +692,14 @@ class OrganizationSettingsView(FeatureRequiredMixin, SuperAdminRequiredMixin, Te
                     org['TDSEnabled'] = request.POST.get('tds_enabled') == 'on'
                     org['TaxRegime'] = request.POST.get('tax_regime', 'New Regime')
                     org['TaxStandardDeduction'] = Decimal(request.POST.get('tax_standard_deduction', '75000.0') or '75000.0')
+                    org['PFWageCeiling'] = Decimal(request.POST.get('pf_wage_ceiling', '15000') or '15000')
+                    org['PFRestrictToCeiling'] = request.POST.get('pf_restrict_to_ceiling') == 'on'
+                    org['LabourCodeWages'] = request.POST.get('labour_code_wages') == 'on'
+                    org['SpecialAllowanceIsWage'] = request.POST.get('special_allowance_is_wage') == 'on'
+                    from payroll.statutory import PT_STATE_CHOICES
+                    pt_state = request.POST.get('pt_state', '')
+                    org['PTState'] = pt_state if pt_state in PT_STATE_CHOICES else None
+                    org['PTCustomSlabs'] = request.POST.get('pt_custom_slabs', '').strip()
                     OrganizationsTable.put_item(org)
                     messages.success(request, "Tax, PF & Salary Component settings updated successfully.")
                 else:
@@ -699,10 +716,16 @@ class OrganizationSettingsView(FeatureRequiredMixin, SuperAdminRequiredMixin, Te
             try:
                 org = OrganizationsTable.get_item({'OrgID': user.org_id})
                 if org:
+                    previous_manager = org.get('PayrollManagerUserID')
                     org['PayrollManagerUserID'] = payroll_manager_user_id or None
                     org['PFManagerUserID'] = pf_manager_user_id or None
                     org['HistoricalPayrollManagerUserID'] = historical_payroll_manager_user_id or None
                     OrganizationsTable.put_item(org)
+                    if payroll_manager_user_id and payroll_manager_user_id != previous_manager:
+                        # A newly designated officer starts with their login credentials, not
+                        # vault credentials they may have set (and forgotten) long before
+                        from payroll.views import reset_vault_credentials
+                        reset_vault_credentials(payroll_manager_user_id)
                     messages.success(request, "Designated Payroll/PF/Historical Access updated successfully.")
                 else:
                     messages.error(request, "Organization not found.")
@@ -710,7 +733,20 @@ class OrganizationSettingsView(FeatureRequiredMixin, SuperAdminRequiredMixin, Te
                 messages.error(request, f"Error saving payroll/PF/historical access settings: {str(e)}")
             return redirect('/core/org-settings/#pills-officers')
 
-        return redirect('org_settings')
+        if action == 'reset_payroll_vault':
+            from core.dynamodb_service import OrganizationsTable
+            try:
+                org = OrganizationsTable.get_item({'OrgID': user.org_id})
+                manager_id = org.get('PayrollManagerUserID') if org else None
+                if manager_id:
+                    from payroll.views import reset_vault_credentials
+                    reset_vault_credentials(manager_id)
+                    messages.success(request, "Payroll Vault credentials reset. The payroll officer can now unlock the vault with their login email or Employee ID and password.")
+                else:
+                    messages.error(request, "No payroll officer is appointed.")
+            except Exception as e:
+                messages.error(request, f"Error resetting Payroll Vault credentials: {str(e)}")
+            return redirect('/core/org-settings/#pills-officers')
 
         return redirect('org_settings')
 
@@ -1102,7 +1138,7 @@ class PoliciesView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
                             
                         lwd_str = emp.get('LastWorkingDate')
                         is_active_view = True
-                        if status == 'Accepted Resignation' and lwd_str:
+                        if status in NOTICE_PERIOD_STATUSES and lwd_str:
                             try:
                                 lwd = datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date()
                                 if today_date > lwd:
@@ -1392,7 +1428,7 @@ class ApprovePolicyView(FeatureRequiredMixin, LoginRequiredMixin, View):
                         
                     lwd_str = emp.get('LastWorkingDate')
                     is_active_view = True
-                    if status == 'Accepted Resignation' and lwd_str:
+                    if status in NOTICE_PERIOD_STATUSES and lwd_str:
                         try:
                             lwd = datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date()
                             if today_date > lwd:
@@ -1529,7 +1565,7 @@ class GlobalSearchView(FeatureRequiredMixin, LoginRequiredMixin, TemplateView):
                 is_active_view = True
                 if status in ['Resigned', 'Pending Review', 'Rejected', 'Pending']:
                     is_active_view = False
-                elif status == 'Accepted Resignation' and lwd_str:
+                elif status in NOTICE_PERIOD_STATUSES and lwd_str:
                     try:
                         lwd = datetime.datetime.strptime(lwd_str, '%Y-%m-%d').date()
                         if today_date > lwd:
@@ -1848,7 +1884,8 @@ class HRGenerateLetterView(FeatureRequiredMixin, HRRequiredMixin, View):
                     hike_pct = float(percentage or 0)
                     if hike_pct > 0:
                         new_salary = current_salary * (1 + hike_pct / 100)
-                        emp['SalaryPA'] = str(round(new_salary, 2))
+                        from core.utils import record_salary_revision
+                        record_salary_revision(emp, round(new_salary, 2), effective_date, 'Hike Letter', letter_id)
                         EmployeesTable.put_item(emp)
                         hike_applied_immediately = True
             except Exception as ex:
@@ -1886,8 +1923,9 @@ class HRGenerateLetterView(FeatureRequiredMixin, HRRequiredMixin, View):
                     if new_reporting_manager:
                         emp['ReportingManager'] = new_reporting_manager
                     if new_salary:
-                        emp['SalaryPA'] = new_salary
-                        
+                        from core.utils import record_salary_revision
+                        record_salary_revision(emp, new_salary, effective_date, 'Promotion Letter', letter_id)
+
                     promo_history = emp.get('PromotionHistory', [])
                     promo_history.append({
                         'Date': effective_date,
@@ -3706,45 +3744,113 @@ class ManageDepartmentsView(SuperAdminRequiredMixin, View):
 
 
 class ManageRolesView(LoginRequiredMixin, RoleRequiredMixin, View):
-    allowed_roles = ['Super admin', 'HR ADMIN', 'Platform Admin']
+    allowed_roles = ['Super admin', 'HR ADMIN', 'HR', 'Platform Admin']
 
     def get(self, request):
-        from core.dynamodb_service import OrganizationsTable, PoliciesTable
-        from core.features import FEATURE_REGISTRY
+        from core.dynamodb_service import OrganizationsTable, PoliciesTable, EmployeesTable, UsersTable
+        from core.features import FEATURE_REGISTRY, get_org_features
+        from core.utils import build_org_roles_dict, SYSTEM_ROLES, AVAILABLE_SYSTEM_PERMISSIONS
+        from auth_custom.middleware import get_user_permissions
+
         org_id = getattr(request.user, 'org_id', None)
         if not org_id:
             messages.error(request, "Organization context missing.")
             return redirect('employee_dashboard')
 
         org = OrganizationsTable.get_item({'OrgID': org_id}) or {}
-        from core.industry_templates import get_industry_profile
-        industry_type = org.get('IndustryType', 'SOFTWARE_IT')
-        ind_profile = get_industry_profile(industry_type)
+        org_features = get_org_features(org)
+        org_feature_registry = {
+            f_key: f_info for f_key, f_info in FEATURE_REGISTRY.items()
+            if f_key in org_features
+        }
+        feature_labels = {k: v[0] for k, v in FEATURE_REGISTRY.items()}
+        perm_labels = dict(AVAILABLE_SYSTEM_PERMISSIONS)
 
-        custom_roles = org.get('CustomRoles')
-        if custom_roles is None:
-            default_system_roles = {
-                'Employee': {'Description': 'Standard Employee Role', 'Features': ['ess_portal', 'attendance', 'leave_management']},
-                'Manager': {'Description': 'Department Manager Role', 'Features': ['ess_portal', 'attendance', 'leave_management', 'wfh_requests']},
-                'HR ADMIN': {'Description': 'Human Resources Administrator', 'Features': ['ess_portal', 'attendance', 'leave_management', 'wfh_requests', 'payroll']},
-                'Super admin': {'Description': 'Organization Super Administrator', 'Features': ['ess_portal', 'attendance', 'leave_management', 'wfh_requests', 'payroll', 'settings']}
-            }
-            if ind_profile and ind_profile.get('default_roles'):
-                custom_roles = ind_profile.get('default_roles', {})
-            else:
-                custom_roles = default_system_roles
+        all_roles = build_org_roles_dict(org)
+        actor_role = (getattr(request.user, 'role', '') or '').strip()
+        is_super_admin = actor_role == 'Super admin'
 
-            try:
-                OrganizationsTable.update_item(
-                    Key={'OrgID': org_id},
-                    UpdateExpression="SET CustomRoles = :croles",
-                    ExpressionAttributeValues={':croles': custom_roles}
+        # Filter visible/editable roles: Super admin card is view-only; HR ADMIN cannot edit HR ADMIN or Super admin
+        display_roles = {}
+        for r_name, r_info in all_roles.items():
+            if r_name == 'Super admin' and not is_super_admin:
+                continue
+            r_copy = dict(r_info)
+            r_copy['CanEdit'] = (r_name != 'Super admin') and (is_super_admin or r_name != 'HR ADMIN')
+            r_copy['CanDelete'] = r_name not in SYSTEM_ROLES
+            r_copy['FeatureLabels'] = [feature_labels.get(fk, fk) for fk in (r_copy.get('Features') or []) if fk in org_features]
+            r_copy['PermissionLabels'] = [perm_labels.get(pk, pk) for pk in (r_copy.get('Permissions') or [])]
+            display_roles[r_name] = r_copy
+
+        # Assignable roles for individual people
+        assignable_roles = [
+            r_name for r_name in all_roles.keys()
+            if r_name != 'Super admin' and (is_super_admin or r_name != 'HR ADMIN')
+        ]
+
+        # Fetch organization staff (Managers, Employees, Custom Roles, and HR ADMINs for Super Admin)
+        org_people = []
+        try:
+            org_emps = EmployeesTable.scan(
+                FilterExpression="OrgID = :oid",
+                ExpressionAttributeValues={":oid": org_id}
+            )
+            org_users = UsersTable.scan(
+                FilterExpression="OrgID = :oid",
+                ExpressionAttributeValues={":oid": org_id}
+            )
+            user_by_id = {u.get('UserID'): u for u in org_users if u.get('UserID')}
+            user_by_emp = {u.get('EmployeeID'): u for u in org_users if u.get('EmployeeID')}
+
+            for emp in org_emps:
+                if emp.get('OnboardingStatus') in ('Resigned', 'Rejected', 'Pending Review', 'Pending'):
+                    continue
+                if emp.get('Designation') in ('Platform Admin', 'Platform Super Admin'):
+                    continue
+                u_rec = user_by_id.get(emp.get('UserID')) or user_by_emp.get(emp.get('EmployeeID'))
+                if not u_rec or not u_rec.get('IsActive', True):
+                    continue
+                u_role = (u_rec.get('Role') or 'Employee').strip()
+                if u_role.upper() in ('SUPER ADMIN', 'SUPERADMIN', 'PLATFORM ADMIN', 'PLATFORM SUPER ADMIN'):
+                    continue
+                if not is_super_admin and (u_role in ('HR ADMIN', 'HR') or emp.get('EmployeeID') == getattr(request.user, 'employee_id', None)):
+                    continue
+
+                eff_perms = get_user_permissions(u_rec, org)
+                role_cfg = all_roles.get(u_role, {})
+                if role_cfg.get('FeaturesCustomized') is True:
+                    eff_feats = set(role_cfg.get('Features') or []) & org_features
+                else:
+                    eff_feats = set(org_features)
+                if u_rec.get('FeaturesCustomized') is True:
+                    eff_feats = set(u_rec.get('FeaturesOverride') or []) & org_features
+                else:
+                    if u_rec.get('FeaturesOverride'):
+                        eff_feats |= (set(u_rec.get('FeaturesOverride') or []) & org_features)
+                    if u_rec.get('FeaturesRevoked'):
+                        eff_feats -= set(u_rec.get('FeaturesRevoked') or [])
+
+                has_overrides = bool(
+                    u_rec.get('Permissions') or u_rec.get('PermissionsOverride') or u_rec.get('PermissionsRevoked')
+                    or u_rec.get('FeaturesCustomized') or u_rec.get('FeaturesOverride') or u_rec.get('FeaturesRevoked')
                 )
-            except Exception:
-                pass
 
-        if not isinstance(custom_roles, dict):
-            custom_roles = {}
+                org_people.append({
+                    'UserID': u_rec.get('UserID'),
+                    'EmployeeID': emp.get('EmployeeID'),
+                    'Name': f"{emp.get('FirstName', '')} {emp.get('LastName', '')}".strip() or u_rec.get('Email', ''),
+                    'Email': u_rec.get('Email', ''),
+                    'Department': emp.get('Department') or 'General',
+                    'Designation': emp.get('Designation') or u_role,
+                    'Role': u_role,
+                    'Permissions': eff_perms,
+                    'PermissionLabels': [perm_labels.get(p, p) for p in eff_perms],
+                    'Features': [fk for fk in org_feature_registry.keys() if fk in eff_feats],
+                    'HasOverrides': has_overrides,
+                })
+            org_people.sort(key=lambda p: (0 if p['Role'] == 'HR ADMIN' else (1 if p['Role'] == 'Manager' else 2), p['Name'].lower()))
+        except Exception as e:
+            print(f"Error loading org people for ManageRolesView: {e}")
 
         # Fetch approved policies for policy binding
         all_policies = []
@@ -3763,27 +3869,33 @@ class ManageRolesView(LoginRequiredMixin, RoleRequiredMixin, View):
         department_names = [d.get('Name') for d in org_depts if d.get('Name')]
         tracking_departments = org.get('TrackingDepartments', []) or []
 
+        people_lookup = {p['UserID']: p for p in org_people if p.get('UserID')}
+
         context = {
-            'custom_roles': custom_roles,
-            'feature_registry': FEATURE_REGISTRY,
+            'custom_roles': display_roles,
+            'feature_registry': org_feature_registry,
+            'feature_labels': feature_labels,
             'approved_policies': all_policies,
             'org': org,
             'departments': department_names,
             'tracking_departments': tracking_departments,
-            'available_permissions': [
-                ('employee_read', 'View Employee Records'),
-                ('employee_write', 'Add & Edit Employee Records'),
-                ('leave_approve', 'Approve Leave & WFH Claims'),
-                ('expense_approve', 'Approve Reimbursement Expenses'),
-                ('payroll_access', 'Manage & Process Payroll'),
-                ('pf_access', 'Manage Statutory Compliance (PF/ESI)'),
-                ('historical_payroll_access', 'View Historical Payroll Vault'),
-            ]
+            'available_permissions': AVAILABLE_SYSTEM_PERMISSIONS,
+            'org_people': org_people,
+            'people_lookup': people_lookup,
+            'assignable_roles': assignable_roles,
+            'active_tab': request.GET.get('tab', 'roles'),
+            'designated_payroll_officer': org.get('PayrollManagerUserID'),
+            'designated_pf_officer': org.get('PFManagerUserID'),
+            'designated_hist_officer': org.get('HistoricalPayrollManagerUserID'),
         }
         return render(request, 'core/manage_roles.html', context)
 
     def post(self, request):
-        from core.dynamodb_service import OrganizationsTable
+        from core.dynamodb_service import OrganizationsTable, UsersTable, EmployeesTable
+        from core.features import get_org_features
+        from core.utils import build_org_roles_dict, SYSTEM_ROLES, AVAILABLE_SYSTEM_PERMISSIONS
+        from auth_custom.middleware import invalidate_org_cache
+
         org_id = getattr(request.user, 'org_id', None)
         if not org_id:
             messages.error(request, "Organization context missing.")
@@ -3795,7 +3907,10 @@ class ManageRolesView(LoginRequiredMixin, RoleRequiredMixin, View):
             return redirect('manage_roles')
 
         action = request.POST.get('action')
-        custom_roles = org.get('CustomRoles', {}) or {}
+        custom_roles = dict(org.get('CustomRoles') or {})
+        org_features = get_org_features(org)
+        actor_role = (getattr(request.user, 'role', '') or '').strip()
+        is_super_admin = actor_role == 'Super admin'
 
         if action == 'save_tracking_departments':
             selected_depts = request.POST.getlist('tracking_departments')
@@ -3805,37 +3920,50 @@ class ManageRolesView(LoginRequiredMixin, RoleRequiredMixin, View):
                     UpdateExpression="SET TrackingDepartments = :tdepts",
                     ExpressionAttributeValues={':tdepts': selected_depts}
                 )
-                messages.success(request, f"Live GPS Tracking configured for departments: {', '.join(selected_depts) if selected_depts else 'All Departments'}.")
+                invalidate_org_cache(org_id)
+                messages.success(request, f"Live GPS Tracking configured for departments: {', '.join(selected_depts) if selected_depts else 'None'}.")
             except Exception as e:
                 messages.error(request, f"Failed to save tracking departments: {e}")
 
         elif action == 'save_role':
             role_name = request.POST.get('role_name', '').strip()
             description = request.POST.get('description', '').strip()
-            selected_features = request.POST.getlist('features')
+            selected_features = [f for f in request.POST.getlist('features') if f in org_features]
             selected_policies = request.POST.getlist('policies')
-            selected_perms = request.POST.getlist('permissions')
+            valid_perm_codes = {code for code, _ in AVAILABLE_SYSTEM_PERMISSIONS}
+            selected_perms = [p for p in request.POST.getlist('permissions') if p in valid_perm_codes]
 
             if not role_name:
                 messages.error(request, "Role title/name is required.")
                 return redirect('manage_roles')
 
-            wfh_allowed = request.POST.get('wfh_allowed') == 'on' or request.POST.get('wfh_allowed') == 'true'
+            if role_name == 'Super admin':
+                messages.error(request, "Super admin role permissions cannot be restricted.")
+                return redirect('manage_roles')
+
+            if role_name in ('HR ADMIN', 'HR') and not is_super_admin:
+                messages.error(request, "Only Super Admin can modify HR Admin role permissions.")
+                return redirect('manage_roles')
+
+            wfh_allowed = request.POST.get('wfh_allowed') in ('on', 'true')
             try:
                 max_wfh_per_month = int(request.POST.get('max_wfh_per_month', 0))
             except ValueError:
                 max_wfh_per_month = 0
             try:
-                leave_quota_annual = int(request.POST.get('leave_quota_annual', 12))
+                leave_quota_annual = int(request.POST.get('leave_quota_annual', 18))
             except ValueError:
-                leave_quota_annual = 12
-            blackout_weekends = request.POST.get('blackout_weekends') == 'on' or request.POST.get('blackout_weekends') == 'true'
+                leave_quota_annual = 18
+            blackout_weekends = request.POST.get('blackout_weekends') in ('on', 'true')
 
             custom_roles[role_name] = {
                 'Description': description,
                 'Features': selected_features,
+                'FeaturesCustomized': True,
                 'Policies': selected_policies,
                 'Permissions': selected_perms,
+                'PermissionsCustomized': True,
+                'IsSystemRole': role_name in SYSTEM_ROLES,
                 'wfh_allowed': wfh_allowed,
                 'max_wfh_per_month': max_wfh_per_month,
                 'leave_quota_annual': leave_quota_annual,
@@ -3848,12 +3976,16 @@ class ManageRolesView(LoginRequiredMixin, RoleRequiredMixin, View):
                     UpdateExpression="SET CustomRoles = :croles",
                     ExpressionAttributeValues={':croles': custom_roles}
                 )
-                messages.success(request, f"Custom Role '{role_name}' saved successfully with assigned features and policies.")
+                invalidate_org_cache(org_id)
+                messages.success(request, f"Role '{role_name}' saved successfully with assigned features and permissions.")
             except Exception as e:
-                messages.error(request, f"Failed to save custom role: {e}")
+                messages.error(request, f"Failed to save role: {e}")
 
         elif action == 'delete_role':
             role_name = request.POST.get('role_name', '').strip()
+            if role_name in SYSTEM_ROLES:
+                messages.error(request, f"'{role_name}' is a built-in system role and cannot be deleted (you can edit its features & permissions).")
+                return redirect('manage_roles')
             if role_name in custom_roles:
                 del custom_roles[role_name]
                 try:
@@ -3862,9 +3994,76 @@ class ManageRolesView(LoginRequiredMixin, RoleRequiredMixin, View):
                         UpdateExpression="SET CustomRoles = :croles",
                         ExpressionAttributeValues={':croles': custom_roles}
                     )
+                    invalidate_org_cache(org_id)
                     messages.success(request, f"Custom Role '{role_name}' deleted.")
                 except Exception as e:
                     messages.error(request, f"Failed to delete custom role: {e}")
+
+        elif action == 'save_user_access':
+            from django.urls import reverse
+            target_user_id = request.POST.get('target_user_id', '').strip()
+            new_role = request.POST.get('user_role', '').strip()
+            reset_defaults = request.POST.get('reset_to_role_defaults') == 'true'
+
+            target_user = UsersTable.get_item({'UserID': target_user_id}) if target_user_id else None
+            if not target_user or target_user.get('OrgID') != org_id:
+                messages.error(request, "Target user not found in your organization.")
+                return redirect(reverse('manage_roles') + '?tab=people')
+
+            current_target_role = (target_user.get('Role') or 'Employee').strip()
+            if current_target_role.upper() in ('SUPER ADMIN', 'SUPERADMIN', 'PLATFORM ADMIN', 'PLATFORM SUPER ADMIN'):
+                messages.error(request, "Cannot modify Super Admin access.")
+                return redirect(reverse('manage_roles') + '?tab=people')
+
+            if not is_super_admin:
+                if current_target_role in ('HR ADMIN', 'HR') or new_role in ('HR ADMIN', 'HR', 'Super admin'):
+                    messages.error(request, "Only Super Admin can assign or modify HR Admin / Super Admin roles.")
+                    return redirect(reverse('manage_roles') + '?tab=people')
+
+            all_roles = build_org_roles_dict(org)
+            if new_role and new_role != 'Super admin' and new_role in all_roles:
+                target_user['Role'] = new_role
+            else:
+                new_role = current_target_role
+
+            if reset_defaults:
+                for key in ('Permissions', 'PermissionsOverride', 'PermissionsRevoked', 'FeaturesCustomized', 'FeaturesOverride', 'FeaturesRevoked'):
+                    target_user.pop(key, None)
+            else:
+                valid_perm_codes = {code for code, _ in AVAILABLE_SYSTEM_PERMISSIONS}
+                selected_perms = [p for p in request.POST.getlist('user_permissions') if p in valid_perm_codes]
+                selected_feats = [f for f in request.POST.getlist('user_features') if f in org_features]
+
+                # Calculate role baseline permissions so unchecked role defaults are recorded in PermissionsRevoked
+                role_cfg = all_roles.get(new_role, {})
+                role_default_perms = set(role_cfg.get('Permissions') or [])
+                if new_role in ('HR ADMIN', 'HR'):
+                    if not org.get('PayrollManagerUserID'):
+                        role_default_perms.add('payroll_access')
+                    if not org.get('PFManagerUserID'):
+                        role_default_perms.add('pf_access')
+
+                target_user['Permissions'] = selected_perms
+                target_user['PermissionsOverride'] = []
+                target_user['PermissionsRevoked'] = list(role_default_perms - set(selected_perms))
+                target_user['FeaturesCustomized'] = True
+                target_user['FeaturesOverride'] = selected_feats
+                target_user.pop('FeaturesRevoked', None)
+
+            try:
+                UsersTable.put_item(target_user)
+                emp_id = target_user.get('EmployeeID')
+                if emp_id:
+                    emp = EmployeesTable.get_item({'EmployeeID': emp_id})
+                    if emp:
+                        emp['Role'] = new_role
+                        EmployeesTable.put_item(emp)
+                invalidate_org_cache(org_id)
+                messages.success(request, f"Updated role, features, and permissions for {target_user.get('Email')}.")
+            except Exception as e:
+                messages.error(request, f"Failed to update user permissions: {e}")
+
+            return redirect(reverse('manage_roles') + '?tab=people')
 
         return redirect('manage_roles')
 

@@ -13,7 +13,7 @@
         padding: 40px;
         box-shadow: 0 10px 30px rgba(0, 0, 0, 0.02);
     }
-    
+
     .section-title {
         font-size: 1.1rem;
         font-weight: 700;
@@ -58,7 +58,7 @@
         font-size: 0.78rem;
         margin-top: 6px;
     }
-    
+
     /* Plan Cards Styling */
     .plan-card {
         position: relative;
@@ -74,7 +74,7 @@
         justify-content: center;
         min-height: 140px;
     }
-    
+
     .plan-card:hover {
         border-color: #cbd5e1;
         transform: translateY(-2px);
@@ -93,7 +93,7 @@
         opacity: 0;
         transition: all 0.2s ease;
     }
-    
+
     .plan-radio:checked + .plan-card {
         border-color: #6366f1;
         background-color: #faf5ff;
@@ -113,7 +113,7 @@
         text-transform: uppercase;
         letter-spacing: 0.5px;
     }
-    
+
     /* Dynamic Feature Overrides */
     .feature-card {
         border: 1px solid #e2e8f0;
@@ -123,14 +123,14 @@
         cursor: pointer;
         user-select: none;
     }
-    
+
     .feature-card:hover {
         border-color: #cbd5e1;
         background: #ffffff;
         transform: translateY(-1px);
         box-shadow: 0 4px 12px rgba(0, 0, 0, 0.02);
     }
-    
+
     .feature-card:has(.feature-checkbox:checked) {
         border-color: #6366f1;
         background-color: #f5f3ff;
@@ -188,17 +188,17 @@
     <form id="org-form" data-is-edit="{% if org %}true{% else %}false{% endif %}" method="post" action="{% if org %}{% url 'platform_edit_org' org.OrgID %}{% else %}{% url 'platform_create_org' %}{% endif %}">
         {% csrf_token %}
         <div class="form-container">
-            
+
             <!-- Section 1: Org Details -->
             <div class="section-title text-indigo">
                 <i class="fa-solid fa-building"></i> Organization Details
             </div>
-            
+
             <div class="row g-3 mb-5">
                 <div class="col-md-6">
                     <label class="form-label">Organization ID (Unique Key)</label>
                     <div class="position-relative">
-                        <input type="text" name="org_id" class="form-control" placeholder="e.g. ACME" 
+                        <input type="text" name="org_id" class="form-control" placeholder="e.g. ACME"
                                value="{{ org.OrgID }}" {% if org %}readonly{% endif %} required style="padding-right: 40px;">
                         {% if org %}
                         <i class="fa-solid fa-lock text-muted position-absolute" style="right: 16px; top: 16px;"></i>
@@ -206,26 +206,28 @@
                     </div>
                     <div class="form-text">Unique uppercase identifier. E.g., ACME, KYRO</div>
                 </div>
-                
+
                 <div class="col-md-6">
                     <label class="form-label">Organization Name</label>
-                    <input type="text" name="name" class="form-control" placeholder="e.g. Acme Corporation" 
+                    <input type="text" name="name" class="form-control" placeholder="e.g. Acme Corporation"
                            value="{{ org.Name }}" required>
                 </div>
 
                 <div class="col-md-6">
                     <label class="form-label">Status</label>
                     <select name="status" class="form-select">
-                        <option value="active" {% if org.Status == 'active' or not org %}selected{% endif %}>Active</option>
-                        <option value="suspended" {% if org.Status == 'suspended' %}selected{% endif %}>Suspended / Locked</option>
+                        {% for key, label in org_statuses.items %}
+                        <option value="{{ key }}" {% if org.Status|default:'active'|lower == key %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
                     </select>
+                    <div class="form-text">Suspended organizations are signed out and cannot log in until reactivated.</div>
                 </div>
 
                 <div class="col-md-6">
                     <label class="form-label">Custom Employee Limit (Optional)</label>
-                    <input type="number" id="custom_max_employees" name="max_employees" class="form-control" placeholder="Override plan limits" 
+                    <input type="number" id="custom_max_employees" name="max_employees" class="form-control" placeholder="Override plan limits"
                            value="{{ org.MaxEmployees|default:'' }}">
-                    <div class="form-text">Leave blank to use default plan limits (Basic: 25, Elite: 100, Professional: Unlimited)</div>
+                    <div class="form-text">Leave blank to use the plan's default limit ({% for key, info in plan_catalog.items %}{{ info.label }}: {{ info.max_employees }}{% if not forloop.last %}, {% endif %}{% endfor %})</div>
                 </div>
 
                 <div class="col-md-6">
@@ -277,7 +279,7 @@
                 </div>
 
 
-                
+
 
             </div>
 
@@ -287,22 +289,16 @@
             <div class="section-title text-indigo">
                 <i class="fa-solid fa-tags"></i> Subscription Plan
             </div>
-            
+
             <div class="row g-3 mb-5">
-                {% for plan in plans %}
+                {% for plan, info in plan_catalog.items %}
                 <div class="col-md-3">
                     <label class="w-100 mb-0">
-                        <input type="radio" name="plan" value="{{ plan }}" class="plan-radio d-none" 
-                               {% if org.Plan|lower == plan|lower or not org and plan == 'basic' %}checked{% endif %} required>
+                        <input type="radio" name="plan" value="{{ plan }}" class="plan-radio d-none"
+                               {% if selected_plan == plan %}checked{% endif %} required>
                         <div class="plan-card">
-                            <div class="plan-title">{{ plan }}</div>
-                            <div class="small text-muted mb-0">
-                                {% if plan == 'basic' %}Essential HR Foundations
-                                {% elif plan == 'elite' %}Workforce Management
-                                {% elif plan == 'professional' %}Complete HR & Payroll Suite
-                                {% elif plan == 'custom' %}Custom Tailored Enterprise Suite
-                                {% endif %}
-                            </div>
+                            <div class="plan-title">{{ info.label }}</div>
+                            <div class="small text-muted mb-0">{{ info.description }}</div>
                         </div>
                     </label>
                 </div>
@@ -319,17 +315,17 @@
                 <div class="row g-3 align-items-end mb-4">
                     <div class="col-md-3">
                         <label class="form-label fw-bold text-dark">Plan Rate (₹ / person / month)</label>
-                        <input type="number" id="plan_rate" name="plan_rate" class="form-control bg-white" 
-                               value="{% if org.PlanRate %}{{ org.PlanRate }}{% else %}50{% endif %}" min="0">
+                        <input type="number" id="plan_rate" name="plan_rate" class="form-control bg-white"
+                               value="{{ initial_rate }}" min="0">
                     </div>
                     <div class="col-md-3">
                         <label class="form-label fw-bold text-dark">Billing Seats (Users)</label>
-                        <input type="number" id="billing_seats" name="billing_seats" class="form-control bg-white" 
-                               value="{% if org.BillingSeats %}{{ org.BillingSeats }}{% else %}25{% endif %}" min="1">
+                        <input type="number" id="billing_seats" name="billing_seats" class="form-control bg-white"
+                               value="{{ initial_seats }}" min="1">
                     </div>
                     <div class="col-md-3">
                         <label class="form-label fw-bold text-dark">Discount (%)</label>
-                        <input type="number" id="discount_percent" name="discount_percent" class="form-control bg-white" 
+                        <input type="number" id="discount_percent" name="discount_percent" class="form-control bg-white"
                                value="{% if org.DiscountPercent %}{{ org.DiscountPercent }}{% else %}0{% endif %}" min="0" max="100">
                     </div>
                     <div class="col-md-3">
@@ -343,25 +339,24 @@
                 <div class="row g-3 align-items-end pt-3 border-top mb-3">
                     <div class="col-md-4">
                         <label class="form-label fw-bold text-dark">Term Start Date</label>
-                        <input type="date" id="term_start" name="term_start" class="form-control bg-white" 
+                        <input type="date" id="term_start" name="term_start" class="form-control bg-white"
                                value="{{ org.TermStart|default:'' }}" required>
                     </div>
                     <div class="col-md-4">
                         <label class="form-label fw-bold text-dark">Tenure Duration</label>
                         <select id="tenure_duration" name="tenure_duration" class="form-select bg-white">
-                            <option value="12" selected>1 Year (12 Months)</option>
-                            <option value="6">6 Months</option>
-                            <option value="3">3 Months</option>
-                            <option value="1">1 Month</option>
-                            <option value="custom">Custom (Months)</option>
+                            {% for months, label in tenure_options %}
+                            <option value="{{ months }}" {% if selected_tenure == months %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                            <option value="custom" {% if selected_tenure == 'custom' %}selected{% endif %}>Custom (Months)</option>
                         </select>
-                        <div id="custom_tenure_container" class="mt-2" style="display: none;">
-                            <input type="number" id="custom_tenure_months" name="custom_tenure_months" class="form-control bg-white" placeholder="Months count" min="1" value="12">
+                        <div id="custom_tenure_container" class="mt-2" {% if selected_tenure != 'custom' %}style="display: none;"{% endif %}>
+                            <input type="number" id="custom_tenure_months" name="custom_tenure_months" class="form-control bg-white" placeholder="Months count" min="1" value="{{ custom_tenure_months }}">
                         </div>
                     </div>
                     <div class="col-md-4">
                         <label class="form-label fw-bold text-dark">Term End Date</label>
-                        <input type="date" id="term_end" name="term_end" class="form-control bg-white" 
+                        <input type="date" id="term_end" name="term_end" class="form-control bg-white"
                                value="{{ org.TermEnd|default:'' }}" readonly>
                     </div>
                 </div>
@@ -370,15 +365,15 @@
                     <div class="col-md-6">
                         <label class="form-label fw-bold text-dark">Payment Mode</label>
                         <select id="payment_mode" name="payment_mode" class="form-select bg-white">
-                            <option value="Cash" selected>Cash</option>
-                            <option value="UPI">UPI</option>
-                            <option value="NEFT">NEFT</option>
-                            <option value="IMPS">IMPS</option>
+                            {% for mode in payment_modes %}
+                            <option value="{{ mode }}" {% if forloop.first %}selected{% endif %}>{{ mode }}</option>
+                            {% endfor %}
                         </select>
+                        {% if org %}<div class="form-text">Proof is only needed when the plan, pricing or term changes.</div>{% endif %}
                     </div>
                     <div class="col-md-6" id="transaction_id_container">
                         <label class="form-label fw-bold text-dark" id="transaction_id_label">Proof ID / Transaction ID</label>
-                        <input type="text" id="transaction_id" name="transaction_id" class="form-control bg-white" 
+                        <input type="text" id="transaction_id" name="transaction_id" class="form-control bg-white"
                                placeholder="e.g. TXN123456789" required>
                     </div>
                 </div>
@@ -393,12 +388,12 @@
                         <div class="fw-semibold text-danger fs-5" id="calc_discount">₹0.00 (0%)</div>
                     </div>
                     <div class="col-md-3">
-                        <div class="small text-muted mb-1">GST (18%)</div>
+                        <div class="small text-muted mb-1">GST ({{ gst_percent }}%)</div>
                         <div class="fw-semibold text-dark fs-5" id="calc_gst">₹0.00</div>
                     </div>
                     <div class="col-md-3">
                         <div class="p-3 bg-success-soft rounded-3 text-success text-center">
-                            <span class="small fw-semibold text-uppercase d-block mb-1" style="font-size: 0.75rem;">Total Monthly Due (incl. 18% GST)</span>
+                            <span class="small fw-semibold text-uppercase d-block mb-1" style="font-size: 0.75rem;">Total Monthly Due (incl. {{ gst_percent }}% GST)</span>
                             <span class="fs-4 fw-bold" id="calc_total">₹0.00</span>
                         </div>
                     </div>
@@ -409,18 +404,29 @@
             <hr class="my-5 opacity-10">
 
             <!-- Section 3: Feature Matrix Overrides -->
-            <div class="section-title text-indigo mb-2">
-                <i class="fa-solid fa-list-check"></i> Dynamic Feature Overrides
+            <div class="d-flex flex-wrap align-items-center justify-content-between mb-2">
+                <div class="section-title text-indigo mb-0">
+                    <i class="fa-solid fa-list-check"></i> Dynamic Feature Overrides
+                </div>
+                <div class="d-flex gap-2 mt-2 mt-sm-0">
+                    <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3" id="selectAllFeaturesBtn">
+                        <i class="fa-solid fa-check-double me-1"></i> Select All Add-ons
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary rounded-pill px-3" id="clearAllFeaturesBtn">
+                        <i class="fa-solid fa-xmark me-1"></i> Clear Add-ons
+                    </button>
+                </div>
             </div>
-            <p class="text-muted small mb-4">Select custom feature add-ons for this tenant. Changing the subscription plan above will automatically check its default feature set.</p>
-            
+            <p class="text-muted small mb-4">Features included in the selected subscription plan are enabled automatically. Tick additional modules as custom add-ons (or choose <strong>Custom</strong> plan to pick any combination).</p>
+
             <div class="row g-3 mb-5">
                 {% for key, info in feature_registry.items %}
                 <div class="col-md-6 col-lg-4">
                     <div class="feature-card p-3 d-flex align-items-start h-100" onclick="toggleFeatureCard(event, 'feature_{{ key }}')">
                         <div class="form-check me-2 mb-0">
-                            <input class="form-check-input feature-checkbox" type="checkbox" name="custom_features" 
+                            <input class="form-check-input feature-checkbox" type="checkbox" name="custom_features"
                                    value="{{ key }}" id="feature_{{ key }}"
+                                   data-custom-checked="{% if key in custom_features_enabled %}true{% else %}false{% endif %}"
                                    {% if key in custom_features_enabled %}checked{% endif %} onclick="event.stopPropagation();">
                         </div>
                         <div class="d-flex flex-column align-items-start">
@@ -428,6 +434,9 @@
                                 {{ info.0 }}
                             </label>
                             <div class="d-flex flex-wrap gap-1 align-items-center mt-1">
+                                <span class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-25 plan-included-badge d-none" style="font-size: 0.65rem;">
+                                    <i class="fa-solid fa-circle-check me-1"></i> Included in Plan
+                                </span>
                                 <span class="category-badge cat-{{ info.1|lower }}">
                                     {% if info.1 == 'auth_custom' %}Security
                                     {% elif info.1 == 'core' %}Core System
@@ -463,6 +472,8 @@
 
 {% block extra_js %}
 {{ plan_features|json_script:"plan-features-data" }}
+{{ plan_catalog|json_script:"plan-catalog-data" }}
+{{ gst_rate|json_script:"gst-rate-data" }}
 {{ industry_profiles|json_script:"industry-profiles-data" }}
 <script>
     // Handle feature card clicks directly
@@ -470,7 +481,7 @@
         // Prevent action if clicking the label/checkbox itself which already propagates naturally
         if (event.target.tagName !== 'INPUT' && event.target.tagName !== 'LABEL') {
             const checkbox = document.getElementById(checkboxId);
-            if (checkbox) {
+            if (checkbox && !checkbox.disabled) {
                 checkbox.checked = !checkbox.checked;
                 // Manually trigger change event if any listener is bound
                 checkbox.dispatchEvent(new Event('change'));
@@ -515,33 +526,64 @@
         }
         const planRadios = document.querySelectorAll('input[name="plan"]');
         const checkboxes = document.querySelectorAll('.feature-checkbox');
-        
+
+        checkboxes.forEach(cb => {
+            cb.addEventListener('change', function() {
+                if (!this.disabled) {
+                    this.dataset.customChecked = this.checked ? 'true' : 'false';
+                }
+            });
+        });
+
         function updateFeatureVisibility(plan) {
             const features = parsedPlanFeatures[plan] || [];
             checkboxes.forEach(cb => {
-                const cardCol = cb.closest('.col-md-6.col-lg-4');
+                const card = cb.closest('.feature-card');
+                const badge = card ? card.querySelector('.plan-included-badge') : null;
                 if (features.includes(cb.value)) {
-                    if (cardCol) {
-                        cardCol.style.setProperty('display', 'none', 'important');
-                    }
-                    cb.checked = false;
+                    cb.checked = true;
+                    cb.disabled = true;
+                    if (badge) badge.classList.remove('d-none');
                 } else {
-                    if (cardCol) {
-                        cardCol.style.setProperty('display', 'block', 'important');
-                    }
+                    cb.disabled = false;
+                    cb.checked = cb.dataset.customChecked === 'true';
+                    if (badge) badge.classList.add('d-none');
                 }
             });
         }
-        
+
+        const selectAllBtn = document.getElementById('selectAllFeaturesBtn');
+        const clearAllBtn = document.getElementById('clearAllFeaturesBtn');
+        if (selectAllBtn) {
+            selectAllBtn.addEventListener('click', function() {
+                checkboxes.forEach(cb => {
+                    if (!cb.disabled) {
+                        cb.checked = true;
+                        cb.dataset.customChecked = 'true';
+                    }
+                });
+            });
+        }
+        if (clearAllBtn) {
+            clearAllBtn.addEventListener('click', function() {
+                checkboxes.forEach(cb => {
+                    if (!cb.disabled) {
+                        cb.checked = false;
+                        cb.dataset.customChecked = 'false';
+                    }
+                });
+            });
+        }
+
         const isEdit = document.getElementById('org-form').dataset.isEdit === 'true';
         const planRateInput = document.getElementById('plan_rate');
         const billingSeatsInput = document.getElementById('billing_seats');
         const discountPercentInput = document.getElementById('discount_percent');
-        
+
         const termStartInput = document.getElementById('term_start');
         const tenureDurationSelect = document.getElementById('tenure_duration');
         const termEndInput = document.getElementById('term_end');
-        
+
         const calculatedRatePerson = document.getElementById('calculated_rate_person');
         const subtotalDisplay = document.getElementById('calc_subtotal');
         const discountDisplay = document.getElementById('calc_discount');
@@ -553,16 +595,10 @@
         const customTenureContainer = document.getElementById('custom_tenure_container');
         const customTenureMonthsInput = document.getElementById('custom_tenure_months');
 
-        const planDefaultRates = {
-            'basic': 50,
-            'elite': 100,
-            'professional': 150
-        };
-
-        const planDefaultSeats = {
-            'basic': 25,
-            'elite': 100,
-            'professional': 500
+        const planCatalog = JSON.parse(document.getElementById('plan-catalog-data').textContent || '{}');
+        const gstRate = JSON.parse(document.getElementById('gst-rate-data').textContent || '0');
+        const defaultPlanInfo = function(planKey) {
+            return planCatalog[planKey] || { default_rate: 0, default_seats: 1 };
         };
 
         function getTenureMonths() {
@@ -572,7 +608,8 @@
             return parseInt(tenureDurationSelect.value) || 12;
         }
 
-        function calculateInvoice() {
+        // keepTermEnd: on first load of an existing org, show its saved Term End instead of recomputing it
+        function calculateInvoice(keepTermEnd) {
             const rate = parseFloat(planRateInput.value) || 0;
             const seats = parseInt(billingSeatsInput.value) || 0;
             const discountPercent = parseFloat(discountPercentInput.value) || 0;
@@ -581,18 +618,18 @@
             const baseAmount = rate * seats;
             const discountAmount = baseAmount * (discountPercent / 100);
             const netAmount = baseAmount - discountAmount;
-            const gstAmount = netAmount * 0.18;
-            const totalAmount = netAmount * 1.18;
+            const gstAmount = netAmount * gstRate;
+            const totalAmount = netAmount + gstAmount;
 
             calculatedRatePerson.innerText = "₹" + effectiveRate.toFixed(2);
             subtotalDisplay.innerText = "₹" + baseAmount.toFixed(2);
             discountDisplay.innerText = "₹" + discountAmount.toFixed(2) + " (" + discountPercent + "%)";
-            gstDisplay.innerText = "₹" + gstAmount.toFixed(2) + " (18%)";
+            gstDisplay.innerText = "₹" + gstAmount.toFixed(2) + " (" + +(gstRate * 100).toFixed(2) + "%)";
             totalDisplay.innerText = "₹" + totalAmount.toFixed(2);
             billingAmountHidden.value = netAmount.toFixed(2);
 
             // Calculate tenure date
-            if (termStartInput && tenureDurationSelect && termEndInput) {
+            if (termStartInput && tenureDurationSelect && termEndInput && !(keepTermEnd === true && termEndInput.value)) {
                 const startVal = termStartInput.value;
                 if (startVal) {
                     const startDate = new Date(startVal);
@@ -601,7 +638,7 @@
                         let endDate = new Date(startDate);
                         endDate.setMonth(endDate.getMonth() + monthsToAdd);
                         endDate.setDate(endDate.getDate() - 1);
-                        
+
                         const ey = endDate.getFullYear();
                         const em = String(endDate.getMonth() + 1).padStart(2, '0');
                         const ed = String(endDate.getDate()).padStart(2, '0');
@@ -616,14 +653,14 @@
                 if (this.checked) {
                     updateFeatureVisibility(this.value);
                     const planKey = this.value.toLowerCase();
-                    planRateInput.value = planDefaultRates[planKey] || 50;
-                    
+                    planRateInput.value = defaultPlanInfo(planKey).default_rate;
+
                     // If custom employee limit has a value, use it, else use plan default
                     const customLimitVal = parseInt(customMaxEmployeesInput.value);
                     if (customLimitVal && customLimitVal > 0) {
                         billingSeatsInput.value = customLimitVal;
                     } else {
-                        billingSeatsInput.value = planDefaultSeats[planKey] || 25;
+                        billingSeatsInput.value = defaultPlanInfo(planKey).default_seats;
                     }
                     calculateInvoice();
                 }
@@ -631,11 +668,11 @@
         });
 
         // Event listeners for calculator inputs
-        planRateInput.addEventListener('input', calculateInvoice);
-        billingSeatsInput.addEventListener('input', calculateInvoice);
-        discountPercentInput.addEventListener('input', calculateInvoice);
+        planRateInput.addEventListener('input', () => calculateInvoice());
+        billingSeatsInput.addEventListener('input', () => calculateInvoice());
+        discountPercentInput.addEventListener('input', () => calculateInvoice());
         if (termStartInput) {
-            termStartInput.addEventListener('change', calculateInvoice);
+            termStartInput.addEventListener('change', () => calculateInvoice());
         }
         if (tenureDurationSelect) {
             tenureDurationSelect.addEventListener('change', function() {
@@ -648,7 +685,7 @@
             });
         }
         if (customTenureMonthsInput) {
-            customTenureMonthsInput.addEventListener('input', calculateInvoice);
+            customTenureMonthsInput.addEventListener('input', () => calculateInvoice());
         }
         if (customMaxEmployeesInput) {
             customMaxEmployeesInput.addEventListener('input', function() {
@@ -659,7 +696,7 @@
                     const activePlan = document.querySelector('input[name="plan"]:checked');
                     if (activePlan) {
                         const planKey = activePlan.value.toLowerCase();
-                        billingSeatsInput.value = planDefaultSeats[planKey] || 25;
+                        billingSeatsInput.value = defaultPlanInfo(planKey).default_seats;
                     }
                 }
                 calculateInvoice();
@@ -703,7 +740,7 @@
         if (activePlan) {
             updateFeatureVisibility(activePlan.value);
         }
-        calculateInvoice();
+        calculateInvoice(isEdit);
         // Renewal modal and history moved to platform billing
     });
 </script>

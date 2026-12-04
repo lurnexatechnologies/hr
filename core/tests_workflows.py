@@ -6,6 +6,7 @@ organization lifecycle (create org -> staff -> attendance/leave/expenses -> payr
 import datetime
 import json
 import uuid
+from decimal import Decimal
 
 import bcrypt
 from boto3.dynamodb.conditions import Key
@@ -194,6 +195,136 @@ class WorkflowSecurityTests(TestCase):
         hr2 = self.login('hr')
         hr2.post('/payroll/login/', {'payroll_username': 'hr@t.test', 'payroll_password': PASSWORD}, follow=True)
         self.assertNotEqual(hr2.get('/payroll/manage/').status_code, 200)
+
+    def test_designated_non_hr_payroll_manager_can_unlock_the_vault(self):
+        OrganizationsTable.update_item(Key={'OrgID': ORG}, UpdateExpression='SET PayrollManagerUserID = :u',
+                                       ExpressionAttributeValues={':u': self.accounts['mgr']['user_id']})
+        from auth_custom.middleware import invalidate_org_cache
+        invalidate_org_cache()
+        for username in ('mgr@t.test', 'T-M1'):
+            mgr = self.login('mgr')
+            r = mgr.post('/payroll/login/', {'payroll_username': username, 'payroll_password': PASSWORD}, follow=True)
+            self.assertEqual(mgr.get('/payroll/manage/').status_code, 200,
+                             f'vault login with {username!r} failed: {[str(m) for m in r.context["messages"]] if r.context else r.status_code}')
+
+    def test_designated_super_admin_can_unlock_the_vault(self):
+        self.make_account('sa', 'sa@t.test', 'T-SA', 'Super admin')
+        OrganizationsTable.update_item(Key={'OrgID': ORG}, UpdateExpression='SET PayrollManagerUserID = :u',
+                                       ExpressionAttributeValues={':u': self.accounts['sa']['user_id']})
+        from auth_custom.middleware import invalidate_org_cache
+        invalidate_org_cache()
+        for username in ('sa@t.test', 'T-SA'):
+            sa = self.login('sa')
+            r = sa.post('/payroll/login/', {'payroll_username': username, 'payroll_password': PASSWORD}, follow=True)
+            page = sa.get('/payroll/manage/', follow=True)
+            self.assertEqual(page.redirect_chain, [],
+                             f'vault login with {username!r}: chain={r.redirect_chain} '
+                             f'messages={[str(m) for m in r.context["messages"]] if r.context else None} '
+                             f'then manage -> {page.redirect_chain}')
+
+    def test_super_admin_resets_forgotten_vault_credentials(self):
+        from django.contrib.auth.hashers import make_password
+        sa_id = self.make_account('sa', 'sa@t.test', 'T-SA', 'Super admin')
+        # Separate vault credentials set long ago, then forgotten, plus an active lockout
+        UsersTable.update_item(Key={'UserID': sa_id},
+                               UpdateExpression='SET PayrollVaultUsername = :u, PayrollVaultPasswordHash = :p, PayrollLockoutUntil = :l',
+                               ExpressionAttributeValues={':u': 'old-vault', ':p': make_password('forgotten'),
+                                                          ':l': int(datetime.datetime.now().timestamp()) + 600})
+        OrganizationsTable.update_item(Key={'OrgID': ORG}, UpdateExpression='SET PayrollManagerUserID = :u',
+                                       ExpressionAttributeValues={':u': sa_id})
+        from auth_custom.middleware import invalidate_org_cache
+        invalidate_org_cache()
+        sa = self.login('sa')
+        sa.post('/payroll/login/', {'payroll_username': 'sa@t.test', 'payroll_password': PASSWORD}, follow=True)
+        self.assertNotEqual(sa.get('/payroll/manage/').status_code, 200, 'login credentials must not bypass vault credentials')
+
+        sa.post('/core/org-settings/', {'action': 'reset_payroll_vault'})
+        sa.post('/payroll/login/', {'payroll_username': 'sa@t.test', 'payroll_password': PASSWORD}, follow=True)
+        self.assertEqual(sa.get('/payroll/manage/').status_code, 200)
+
+    def test_handing_payroll_to_someone_resets_their_vault_credentials(self):
+        from django.contrib.auth.hashers import make_password
+        sa_id = self.make_account('sa', 'sa@t.test', 'T-SA', 'Super admin')
+        mgr_id = self.accounts['mgr']['user_id']
+        UsersTable.update_item(Key={'UserID': mgr_id},
+                               UpdateExpression='SET PayrollVaultUsername = :u, PayrollVaultPasswordHash = :p',
+                               ExpressionAttributeValues={':u': 'old-vault', ':p': make_password('forgotten')})
+        self.login('sa').post('/core/org-settings/', {'action': 'update_payroll_manager', 'payroll_manager_user_id': mgr_id})
+        self.assertEqual(OrganizationsTable.get_item_unscoped({'OrgID': ORG}).get('PayrollManagerUserID'), mgr_id)
+        mgr = self.login('mgr')
+        mgr.post('/payroll/login/', {'payroll_username': 'T-M1', 'payroll_password': PASSWORD}, follow=True)
+        self.assertEqual(mgr.get('/payroll/manage/').status_code, 200)
+
+    def test_payroll_for_an_earlier_month(self):
+        from core.dynamodb_service import PayrollApprovalsTable
+        from core.utils import get_local_date
+        today = get_local_date()
+        prev = (today.replace(day=1) - datetime.timedelta(days=1))
+        prev_key = prev.strftime('%b_%Y').lower()
+        cur_key = today.strftime('%b_%Y').lower()
+        # Make today not the generation day, so only the earlier month may be run
+        old_setting = SettingsTable.get_item({'SettingKey': 'Payroll_Generation_Date'})
+        SettingsTable.put_item({'SettingKey': 'Payroll_Generation_Date', 'Value': str(1 if today.day != 1 else 2)})
+        self.created.append((PayslipsTable, {'EmployeeID': 'T-E1', 'MonthYear': prev_key}))
+        self.created.append((PayslipsTable, {'EmployeeID': 'T-E1', 'MonthYear': cur_key}))
+        # Raised from 4.8L to today's 6L at the start of this month, so last month is paid on 4.8L
+        EmployeesTable.update_item(Key={'EmployeeID': 'T-E1'}, UpdateExpression='SET SalaryRevisions = :r',
+                                   ExpressionAttributeValues={':r': [{'EffectiveDate': today.replace(day=1).isoformat(),
+                                                                      'PreviousSalaryPA': '480000', 'SalaryPA': '600000'}]})
+
+        def batches(month_key):
+            return [r for r in PayrollApprovalsTable._get_table().scan().get('Items', [])
+                    if r.get('MonthYear') == month_key and any(b.get('EmployeeID') == 'T-E1' for b in r.get('BatchData') or [])]
+
+        try:
+            hr = self.login('hr')
+            hr.post('/payroll/login/', {'payroll_username': 'hr@t.test', 'payroll_password': PASSWORD})
+            page = hr.get(f'/payroll/manage/?month={prev_key}')
+            self.assertEqual(page.status_code, 200)
+            self.assertTrue(page.context['is_past_month'])
+            row = next(d for d in page.context['payroll_data'] if d['employee']['EmployeeID'] == 'T-E1')
+            self.assertEqual(row['month_salary'], 480000)
+            self.assertEqual(row['preview']['GrossSalary'], Decimal('40000.00'))
+
+            # Current month: still only on the generation date
+            hr.post('/payroll/manage/', {'payroll_month': cur_key, 'selected_employees': ['T-E1']})
+            self.assertEqual(batches(cur_key), [])
+            self.assertIsNone(PayslipsTable.get_item_unscoped({'EmployeeID': 'T-E1', 'MonthYear': cur_key}))
+
+            # Earlier month: allowed today, dated that month and flagged as backdated
+            hr.post('/payroll/manage/', {'payroll_month': prev_key, 'selected_employees': ['T-E1']})
+            submitted = batches(prev_key)
+            published = PayslipsTable.get_item_unscoped({'EmployeeID': 'T-E1', 'MonthYear': prev_key})
+            for r in submitted:
+                self.created.append((PayrollApprovalsTable, {'RequestID': r['RequestID']}))
+            self.assertTrue(submitted or published, 'the earlier month should be submitted for approval or published')
+            if submitted:
+                payslip_data = submitted[0]['BatchData'][0]['PayslipData']
+                self.assertTrue(payslip_data.get('Backdated'))
+                self.assertEqual(Decimal(payslip_data['NewSalaryPA']), Decimal('480000'))
+                # Approving publishes it on 4.8L without rolling today's salary back
+                sa = self.login('sa') if 'sa' in self.accounts else None
+                if sa is None:
+                    self.make_account('sa', 'sa@t.test', 'T-SA', 'Super admin')
+                    sa = self.login('sa')
+                for _ in range(3):
+                    sa.post(f"/payroll/approvals/process/{submitted[0]['RequestID']}/", {'action': 'approve'})
+                    if PayslipsTable.get_item_unscoped({'EmployeeID': 'T-E1', 'MonthYear': prev_key}):
+                        break
+                published = PayslipsTable.get_item_unscoped({'EmployeeID': 'T-E1', 'MonthYear': prev_key})
+                self.assertIsNotNone(published)
+            self.assertTrue(published.get('Backdated'))
+            self.assertEqual(Decimal(str(published['NewSalaryPA'])), Decimal('480000'))
+            self.assertEqual(str(EmployeesTable.get_item_unscoped({'EmployeeID': 'T-E1'})['SalaryPA']), '600000')
+
+            # Running it again is refused: it's awaiting approval or already generated
+            hr.post('/payroll/manage/', {'payroll_month': prev_key, 'selected_employees': ['T-E1']})
+            self.assertEqual(len(batches(prev_key)), len(submitted))
+        finally:
+            if old_setting:
+                SettingsTable.put_item(old_setting)
+            else:
+                SettingsTable._get_table().delete_item(Key={'SettingKey': 'Payroll_Generation_Date'})
 
     def test_vault_lockout_survives_a_replayed_session_cookie(self):
         hr = self.login('hr')

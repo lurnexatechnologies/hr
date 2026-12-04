@@ -10,7 +10,41 @@
 {% block content %}
 <div class="resignation-container">
     <div class="resignation-card">
-        {% if record and record.Status != 'Rejected' %}
+        {% if termination %}
+            <div class="notice-title">Employment Terminated</div>
+            <div class="notice-subtitle">Your employment has been terminated by the organization. Your termination letter has been sent to your registered email address.</div>
+
+            <div class="row mb-4">
+                <div class="col-md-6 mb-3">
+                    <span class="form-label-custom">Last Working Day</span>
+                    <div class="fw-semibold">{{ termination.LastWorkingDay }}</div>
+                </div>
+                <div class="col-md-6 mb-3">
+                    <span class="form-label-custom">Notice Period</span>
+                    <div class="fw-semibold">{{ termination.NoticeHandling|default:"-" }}</div>
+                </div>
+                <div class="col-md-6 mb-3">
+                    <span class="form-label-custom">Type</span>
+                    <div class="fw-semibold">{{ termination.TerminationType }}</div>
+                </div>
+                <div class="col-md-6 mb-3">
+                    <span class="form-label-custom">Issued On</span>
+                    <div class="fw-semibold">{{ termination.SubmittedOn }}</div>
+                </div>
+                {% if termination.Grounds %}
+                <div class="col-12 mb-3">
+                    <span class="form-label-custom">Grounds</span>
+                    <div class="p-3 bg-light rounded text-muted small" style="white-space: pre-line;">{{ termination.Grounds }}</div>
+                </div>
+                {% endif %}
+            </div>
+
+            <div class="alert alert-light border small mb-0" style="border-radius: 12px;">
+                <i class="fa-solid fa-circle-info me-1"></i>
+                Please hand over your work and return all company property before your last working day. Contact HR for questions about your full and final settlement.
+            </div>
+
+        {% elif record and record.Status != 'Rejected' %}
             <div class="notice-title">Resignation Details</div>
             <div class="notice-subtitle">Your resignation has been submitted and is currently being processed.</div>
 

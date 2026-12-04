@@ -8,7 +8,7 @@
 <div class="d-flex justify-content-between align-items-center mb-4">
     <div>
         <h2 class="page-title mb-1">Ex-Employees Directory</h2>
-        <p class="text-muted">Viewing records of resigned and former team members.</p>
+        <p class="text-muted">Viewing records of resigned, terminated and former team members.</p>
     </div>
     <div>
         <a href="{% url 'employee_directory' %}" class="btn btn-outline-primary shadow-sm rounded-3"><i class="fa-solid fa-arrow-left me-2"></i> Back to Active Members</a>
@@ -35,6 +35,7 @@
                         <th class="border-0 py-3">Department</th>
 
                         <th class="border-0 py-3">Last Role</th>
+                        <th class="border-0 py-3">Exit Type</th>
                         <th class="pe-4 border-0 py-3 text-end">Last Working Date</th>
                     </tr>
                 </thead>
@@ -59,11 +60,19 @@
                         <td class="text-muted small">{{ emp.EmployeeID }}</td>
                         <td class="text-muted">{{ emp.Department|default:"-" }}</td>
                         <td class="text-muted">{{ emp.Designation|default:"-" }}</td>
+                        <td>
+                            {% if emp.ExitLabel == 'Terminated' %}
+                                <span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-10 rounded-pill px-3 py-2">Terminated</span>
+                                {% if emp.EligibleForRehire == False %}<div class="text-muted small mt-1">Not eligible for rehire</div>{% endif %}
+                            {% else %}
+                                <span class="badge bg-secondary bg-opacity-10 text-secondary border border-secondary border-opacity-10 rounded-pill px-3 py-2">Resigned</span>
+                            {% endif %}
+                        </td>
                         <td class="pe-4 text-end fw-bold text-danger">{{ emp.LastWorkingDate|default:"-" }}</td>
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="5" class="text-center py-5 text-muted">
+                        <td colspan="6" class="text-center py-5 text-muted">
                             <i class="fa-solid fa-user-slash mb-3" style="font-size: 2rem;"></i><br>
                             No ex-employees found.
                         </td>

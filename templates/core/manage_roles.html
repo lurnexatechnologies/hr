@@ -4,147 +4,256 @@
 {% block nav_manage_roles %}active{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-4">
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
     <div>
         <h2 class="page-title mb-0">Role & Feature Permission Management</h2>
-        <p class="text-muted small">Create custom roles for your industry, assign allowed feature modules, bind HR policies, and scope permissions.</p>
+        <p class="text-muted small mb-0">Configure access for <strong>Manager</strong>, <strong>Employee</strong>, and custom roles, or grant permissions &amp; features directly to individual people.</p>
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex flex-wrap gap-2">
         <button class="btn btn-indigo rounded-pill px-4 shadow-sm" data-bs-toggle="modal" data-bs-target="#createRoleModal">
             <i class="fa-solid fa-plus-circle me-2"></i> Create Custom Role
         </button>
     </div>
 </div>
 
-<!-- Existing Custom Roles Cards -->
-<div class="row g-4 mb-5">
-    {% for r_name, r_info in custom_roles.items %}
-    <div class="col-lg-6">
-        <div class="card border-0 shadow-sm h-100" style="border-radius: 18px;">
-            <div class="card-header bg-white pt-4 border-0 d-flex justify-content-between align-items-center">
-                <div class="d-flex align-items-center">
-                    <div class="badge bg-indigo-soft text-indigo p-3 me-3 rounded-3 fs-5">
-                        <i class="fa-solid fa-user-shield"></i>
+<!-- Navigation Tabs: Roles vs Individual People -->
+<ul class="nav nav-pills gap-2 bg-white p-2 rounded-4 shadow-sm border d-inline-flex mb-4" id="rbacTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link {% if active_tab != 'people' %}active{% endif %} rounded-pill px-4 py-2 fw-bold small"
+                id="roles-tab" data-bs-toggle="pill" data-bs-target="#roles-pane" type="button" role="tab">
+            <i class="fa-solid fa-user-shield me-2"></i> Roles &amp; Permissions ({{ custom_roles|length }})
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link {% if active_tab == 'people' %}active{% endif %} rounded-pill px-4 py-2 fw-bold small"
+                id="people-tab" data-bs-toggle="pill" data-bs-target="#people-pane" type="button" role="tab">
+            <i class="fa-solid fa-users-gear me-2"></i> Assign to People — Managers &amp; Employees ({{ org_people|length }})
+        </button>
+    </li>
+</ul>
+
+<div class="tab-content" id="rbacTabContent">
+    <!-- TAB 1: ROLES & TEMPLATES -->
+    <div class="tab-pane fade {% if active_tab != 'people' %}show active{% endif %}" id="roles-pane" role="tabpanel">
+        <div class="row g-4 mb-5">
+            {% for r_name, r_info in custom_roles.items %}
+            <div class="col-lg-6">
+                <div class="card border-0 shadow-sm h-100" style="border-radius: 18px;">
+                    <div class="card-header bg-white pt-4 border-0 d-flex justify-content-between align-items-center">
+                        <div class="d-flex align-items-center">
+                            <div class="badge bg-indigo-soft text-indigo p-3 me-3 rounded-3 fs-5">
+                                <i class="fa-solid {% if r_info.IsSystemRole %}fa-shield-halved{% else %}fa-user-shield{% endif %}"></i>
+                            </div>
+                            <div>
+                                <div class="d-flex align-items-center gap-2">
+                                    <h5 class="fw-bold text-dark mb-0">{{ r_name }}</h5>
+                                    {% if r_info.IsSystemRole %}
+                                    <span class="badge bg-primary bg-opacity-10 text-primary rounded-pill small">System Role</span>
+                                    {% else %}
+                                    <span class="badge bg-secondary bg-opacity-10 text-secondary rounded-pill small">Custom Role</span>
+                                    {% endif %}
+                                </div>
+                                <small class="text-muted">{{ r_info.Description|default:'Organization Role' }}</small>
+                            </div>
+                        </div>
+                        <div class="d-flex align-items-center gap-1">
+                            {% if r_info.CanEdit %}
+                            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3"
+                                    onclick="editCustomRole('{{ r_name|escapejs }}')">
+                                <i class="fa-solid fa-pen-to-square me-1"></i> Configure
+                            </button>
+                            {% endif %}
+                            {% if r_info.CanDelete %}
+                            <form method="POST" action="{% url 'manage_roles' %}" class="d-inline">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="delete_role">
+                                <input type="hidden" name="role_name" value="{{ r_name }}">
+                                <button type="button" class="btn btn-sm btn-outline-danger border-0" onclick="confirmDeleteRole(this, '{{ r_name|escapejs }}')">
+                                    <i class="fa-solid fa-trash-can"></i>
+                                </button>
+                            </form>
+                            {% endif %}
+                        </div>
                     </div>
-                    <div>
-                        <h5 class="fw-bold text-dark mb-0">{{ r_name }}</h5>
-                        <small class="text-muted">{{ r_info.Description|default:'Custom Organization Role' }}</small>
+                    <div class="card-body">
+                        <!-- Assigned Features -->
+                        <div class="mb-3">
+                            <label class="form-label fw-bold text-uppercase text-indigo small mb-2">
+                                <i class="fa-solid fa-cubes me-1"></i> Enabled Feature Modules ({{ r_info.FeatureLabels|length }})
+                            </label>
+                            <div class="d-flex flex-wrap gap-1">
+                                {% for f_label in r_info.FeatureLabels %}
+                                <span class="badge bg-light text-dark border px-2 py-1 small fw-semibold">
+                                    <i class="fa-solid fa-check text-success me-1"></i> {{ f_label }}
+                                </span>
+                                {% empty %}
+                                <span class="text-muted small">No feature modules enabled for this role.</span>
+                                {% endfor %}
+                            </div>
+                        </div>
+
+                        <!-- Role WFH & Leave Rules -->
+                        <div class="mb-3 p-3 bg-light rounded-3 border">
+                            <label class="form-label fw-bold text-uppercase text-primary small mb-2"><i class="fa-solid fa-house-laptop me-1"></i> WFH &amp; Leave Policy Rules</label>
+                            <div class="d-flex flex-wrap gap-2 align-items-center">
+                                {% if r_info.wfh_allowed %}
+                                <span class="badge bg-success-soft text-success px-2 py-1 small fw-semibold">
+                                    <i class="fa-solid fa-check-circle me-1"></i> WFH Allowed (Max {{ r_info.max_wfh_per_month|default:4 }} Days/Mo)
+                                </span>
+                                {% else %}
+                                <span class="badge bg-danger-soft text-danger px-2 py-1 small fw-semibold">
+                                    <i class="fa-solid fa-ban me-1"></i> WFH Disabled
+                                </span>
+                                {% endif %}
+                                <span class="badge bg-info-soft text-info px-2 py-1 small fw-semibold">
+                                    <i class="fa-solid fa-calendar-check me-1"></i> Annual Leave Quota: {{ r_info.leave_quota_annual|default:18 }} Days
+                                </span>
+                                {% if r_info.blackout_weekends %}
+                                <span class="badge bg-warning-soft text-warning px-2 py-1 small fw-semibold">
+                                    <i class="fa-solid fa-triangle-exclamation me-1"></i> Weekend Leave Blackout
+                                </span>
+                                {% endif %}
+                            </div>
+                        </div>
+
+                        <!-- Bound HR Policies -->
+                        <div class="mb-3">
+                            <label class="form-label fw-bold text-uppercase text-danger small mb-2"><i class="fa-solid fa-file-shield me-1"></i> Bound HR Policies ({{ r_info.Policies|length }})</label>
+                            <div class="d-flex flex-wrap gap-1">
+                                {% for p_id in r_info.Policies %}
+                                <span class="badge bg-danger-soft text-danger px-2 py-1 small fw-semibold">
+                                    <i class="fa-solid fa-shield-halved me-1"></i> Policy ID: {{ p_id }}
+                                </span>
+                                {% empty %}
+                                <span class="text-muted small">All organization-wide policies apply.</span>
+                                {% endfor %}
+                            </div>
+                        </div>
+
+                        <!-- Granted Permissions -->
+                        <div>
+                            <label class="form-label fw-bold text-uppercase text-success small mb-2"><i class="fa-solid fa-key me-1"></i> System Permissions</label>
+                            <div class="d-flex flex-wrap gap-1">
+                                {% for perm_label in r_info.PermissionLabels %}
+                                <span class="badge bg-success-soft text-success px-2 py-1 small fw-semibold">
+                                    <i class="fa-solid fa-key me-1"></i> {{ perm_label }}
+                                </span>
+                                {% empty %}
+                                <span class="text-muted small">Standard Self-Service Access</span>
+                                {% endfor %}
+                            </div>
+                        </div>
                     </div>
-                </div>
-                <div class="d-flex align-items-center gap-1">
-                    <button type="button" class="btn btn-sm btn-outline-primary border-0" 
-                            onclick="editCustomRole('{{ r_name|escapejs }}')">
-                        <i class="fa-solid fa-pen-to-square"></i> Edit
-                    </button>
-                    <form method="POST" action="{% url 'manage_roles' %}" class="d-inline">
-                        {% csrf_token %}
-                        <input type="hidden" name="action" value="delete_role">
-                        <input type="hidden" name="role_name" value="{{ r_name }}">
-                        <button type="button" class="btn btn-sm btn-outline-danger border-0" onclick="confirmDeleteRole(this, '{{ r_name|escapejs }}')">
-                            <i class="fa-solid fa-trash-can"></i>
-                        </button>
-                    </form>
                 </div>
             </div>
-            <div class="card-body">
-                
-                <!-- Assigned Features -->
-                <div class="mb-3">
-                    <label class="form-label fw-bold text-uppercase text-indigo small mb-2"><i class="fa-solid fa-cubes me-1"></i> Assigned Feature Modules ({{ r_info.Features|length }})</label>
-                    <div class="d-flex flex-wrap gap-1">
-                        {% for f_key in r_info.Features %}
-                        <span class="badge bg-light text-dark border px-2 py-1 small fw-semibold">
-                            <i class="fa-solid fa-check text-success me-1"></i> {{ f_key }}
-                        </span>
-                        {% empty %}
-                        <span class="text-muted small">No custom features assigned.</span>
-                        {% endfor %}
-                    </div>
-                </div>
+            {% endfor %}
+        </div>
+    </div>
 
-                <!-- Role WFH & Leave Rules -->
-                <div class="mb-3 p-3 bg-light rounded-3 border">
-                    <label class="form-label fw-bold text-uppercase text-primary small mb-2"><i class="fa-solid fa-house-laptop me-1"></i> WFH & Leave Policy Rules</label>
-                    <div class="d-flex flex-wrap gap-2 align-items-center">
-                        {% if r_info.wfh_allowed %}
-                        <span class="badge bg-success-soft text-success px-2 py-1 small fw-semibold">
-                            <i class="fa-solid fa-check-circle me-1"></i> WFH Allowed (Max {{ r_info.max_wfh_per_month|default:0 }} Days/Mo)
-                        </span>
-                        {% else %}
-                        <span class="badge bg-danger-soft text-danger px-2 py-1 small fw-semibold">
-                            <i class="fa-solid fa-ban me-1"></i> WFH Disabled
-                        </span>
-                        {% endif %}
-                        <span class="badge bg-info-soft text-info px-2 py-1 small fw-semibold">
-                            <i class="fa-solid fa-calendar-check me-1"></i> Annual Leave Quota: {{ r_info.leave_quota_annual|default:12 }} Days
-                        </span>
-                        {% if r_info.blackout_weekends %}
-                        <span class="badge bg-warning-soft text-warning px-2 py-1 small fw-semibold">
-                            <i class="fa-solid fa-triangle-exclamation me-1"></i> Weekend Leave Blackout
-                        </span>
-                        {% endif %}
-                    </div>
-                </div>
+    <!-- TAB 2: ASSIGN TO PEOPLE (MANAGERS & EMPLOYEES) -->
+    <div class="tab-pane fade {% if active_tab == 'people' %}show active{% endif %}" id="people-pane" role="tabpanel">
+        {% if designated_payroll_officer or designated_pf_officer or designated_hist_officer %}
+        <div class="alert alert-info border-0 shadow-sm rounded-4 small mb-4">
+            <i class="fa-solid fa-circle-info me-2"></i>
+            <strong>Note on Designated Officers:</strong> Your Super Admin has appointed specific Designated Officers in Organization Settings for
+            {% if designated_payroll_officer %}Payroll{% endif %}{% if designated_pf_officer %}{% if designated_payroll_officer %}, {% endif %}PF{% endif %}{% if designated_hist_officer %}{% if designated_payroll_officer or designated_pf_officer %}, {% endif %}Historical Payroll{% endif %}.
+            While a Designated Officer is set, that specific vault permission stays locked to that appointed officer.
+        </div>
+        {% endif %}
 
-                <!-- Bound HR Policies -->
-                <div class="mb-3">
-                    <label class="form-label fw-bold text-uppercase text-danger small mb-2"><i class="fa-solid fa-file-shield me-1"></i> Bound HR Policies ({{ r_info.Policies|length }})</label>
-                    <div class="d-flex flex-wrap gap-1">
-                        {% for p_id in r_info.Policies %}
-                        <span class="badge bg-danger-soft text-danger px-2 py-1 small fw-semibold">
-                            <i class="fa-solid fa-shield-halved me-1"></i> Policy ID: {{ p_id }}
-                        </span>
-                        {% empty %}
-                        <span class="text-muted small">No specific policies bound.</span>
-                        {% endfor %}
-                    </div>
-                </div>
-
-                <!-- Granted Permissions -->
+        <div class="card border-0 shadow-sm mb-5" style="border-radius: 18px;">
+            <div class="card-header bg-white pt-4 pb-3 border-0 d-flex flex-wrap justify-content-between align-items-center gap-3">
                 <div>
-                    <label class="form-label fw-bold text-uppercase text-success small mb-2"><i class="fa-solid fa-key me-1"></i> System Permissions</label>
-                    <div class="d-flex flex-wrap gap-1">
-                        {% for perm in r_info.Permissions %}
-                        <span class="badge bg-success-soft text-success px-2 py-1 small fw-semibold">
-                            {{ perm }}
-                        </span>
-                        {% empty %}
-                        <span class="text-muted small">Standard View-Only Access</span>
-                        {% endfor %}
-                    </div>
+                    <h5 class="fw-bold text-dark mb-0"><i class="fa-solid fa-users-gear text-indigo me-2"></i> Manage Access for Managers &amp; Employees</h5>
+                    <small class="text-muted">Assign roles or grant individual permissions and feature modules to specific people.</small>
                 </div>
-
+                <div style="min-width: 260px;">
+                    <input type="text" id="peopleFilterInput" class="form-control bg-light border-0 rounded-pill px-3"
+                           placeholder="Filter by name, role, email, ID..." oninput="filterPeopleRows()">
+                </div>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" id="peoplePermissionsTable">
+                        <thead class="bg-light text-muted small text-uppercase">
+                            <tr>
+                                <th class="ps-4">Person</th>
+                                <th>Department</th>
+                                <th>Current Role</th>
+                                <th>Active Permissions</th>
+                                <th>Features</th>
+                                <th class="text-end pe-4">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for person in org_people %}
+                            <tr class="person-row">
+                                <td class="ps-4">
+                                    <div class="fw-bold text-dark">{{ person.Name }}</div>
+                                    <div class="text-muted small">{{ person.EmployeeID }} &bull; {{ person.Email }}</div>
+                                </td>
+                                <td>
+                                    <span class="small fw-semibold text-secondary">{{ person.Department }}</span>
+                                    <div class="text-muted" style="font-size: 0.75rem;">{{ person.Designation }}</div>
+                                </td>
+                                <td>
+                                    <span class="badge {% if person.Role == 'Manager' %}bg-primary bg-opacity-10 text-primary{% elif person.Role == 'HR ADMIN' %}bg-danger bg-opacity-10 text-danger{% else %}bg-indigo-soft text-indigo{% endif %} rounded-pill px-3 py-1 fw-bold">
+                                        {{ person.Role }}
+                                    </span>
+                                    {% if person.HasOverrides %}
+                                    <div class="mt-1"><span class="badge bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25" style="font-size: 0.68rem;">Custom Overrides</span></div>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <div class="d-flex flex-wrap gap-1" style="max-width: 340px;">
+                                        {% for plabel in person.PermissionLabels %}
+                                        <span class="badge bg-success-soft text-success small">{{ plabel }}</span>
+                                        {% empty %}
+                                        <span class="text-muted small">Self-Service Only</span>
+                                        {% endfor %}
+                                    </div>
+                                </td>
+                                <td>
+                                    <span class="badge bg-light text-dark border fw-semibold">{{ person.Features|length }} / {{ feature_registry|length }} Modules</span>
+                                </td>
+                                <td class="text-end pe-4">
+                                    <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3 fw-semibold"
+                                            onclick="openPersonAccessModal('{{ person.UserID|escapejs }}')">
+                                        <i class="fa-solid fa-user-pen me-1"></i> Give Permissions
+                                    </button>
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr>
+                                <td colspan="6" class="text-center py-5 text-muted">
+                                    <i class="fa-solid fa-users-slash fa-2x mb-2 d-block"></i>
+                                    No eligible managers or employees found in this organization yet.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     </div>
-    {% empty %}
-    <div class="col-12 text-center py-5">
-        <i class="fa-solid fa-user-gear fa-3x text-muted mb-3 d-block"></i>
-        <h5 class="fw-bold text-dark">No Custom Roles Configured</h5>
-        <p class="text-muted small mb-3">Super Admins can configure custom roles (e.g. Cashier, ICU Nurse, Kiln Operator, Sales Consultant) to assign exact features and policies.</p>
-        <button class="btn btn-indigo" data-bs-toggle="modal" data-bs-target="#createRoleModal">
-            <i class="fa-solid fa-plus-circle me-2"></i> Create Custom Role Now
-        </button>
-    </div>
-    {% endfor %}
 </div>
 
 <!-- Modal: Create / Edit Role -->
 <div class="modal fade" id="createRoleModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content border-0 shadow-lg" style="border-radius: 20px;">
             <form method="POST" action="{% url 'manage_roles' %}">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="save_role">
                 <div class="modal-header border-0 pb-0">
-                    <h5 class="modal-title fw-bold text-indigo"><i class="fa-solid fa-user-shield me-2"></i> Configure Custom Industry Role</h5>
+                    <h5 class="modal-title fw-bold text-indigo"><i class="fa-solid fa-user-shield me-2"></i> Configure Role &amp; Permissions</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body p-4">
-                    
                     <div class="mb-3">
                         <label class="form-label fw-bold">Role Title / Name <span class="text-danger">*</span></label>
-                        <input type="text" name="role_name" id="modal_role_name" class="form-control form-control-lg bg-light border-0" required placeholder="e.g. Billing Cashier / ICU Nurse / Kiln Operator / Sales Consultant">
+                        <input type="text" name="role_name" id="modal_role_name" class="form-control form-control-lg bg-light border-0" required placeholder="e.g. Manager / Employee / Team Lead / Billing Cashier">
                     </div>
 
                     <div class="mb-4">
@@ -154,7 +263,7 @@
 
                     <!-- Role-Based WFH & Leave Rules -->
                     <div class="card p-3 mb-4 border-0 bg-light rounded-4">
-                        <h6 class="fw-bold text-primary mb-3"><i class="fa-solid fa-house-laptop me-2"></i> Role-Based Leave & WFH Rules</h6>
+                        <h6 class="fw-bold text-primary mb-3"><i class="fa-solid fa-house-laptop me-2"></i> Role-Based Leave &amp; WFH Rules</h6>
                         <div class="row g-3">
                             <div class="col-md-6">
                                 <div class="form-check form-switch mb-2">
@@ -179,15 +288,22 @@
                         </div>
                     </div>
 
-                    <!-- Feature Module Selection -->
+                    <!-- Feature Module Selection (Scoped to Organization's Active Features) -->
                     <div class="mb-4">
-                        <label class="form-label fw-bold text-indigo"><i class="fa-solid fa-cubes me-2"></i> Assign Allowed Feature Modules</label>
-                        <p class="text-muted small mb-2">Select which feature modules employees with this role can access.</p>
-                        <div class="row g-2" style="max-height: 200px; overflow-y: auto;">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label class="form-label fw-bold text-indigo mb-0"><i class="fa-solid fa-cubes me-2"></i> Assign Allowed Feature Modules</label>
+                            <div class="d-flex gap-2">
+                                <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none" onclick="toggleCheckboxes('features', true)">Select All</button>
+                                <span class="text-muted">&bull;</span>
+                                <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none text-secondary" onclick="toggleCheckboxes('features', false)">Clear</button>
+                            </div>
+                        </div>
+                        <p class="text-muted small mb-2">Showing features enabled for your organization by Platform Admin.</p>
+                        <div class="row g-2" style="max-height: 220px; overflow-y: auto;">
                             {% for f_key, f_info in feature_registry.items %}
                             <div class="col-md-6">
                                 <div class="form-check p-2 bg-light rounded-3">
-                                    <input class="form-check-input ms-0 me-2" type="checkbox" name="features" value="{{ f_key }}" id="modal_feat_{{ f_key }}">
+                                    <input class="form-check-input ms-0 me-2" type="checkbox" name="features" value="{{ f_key }}" id="modal_feat_{{ f_key }}" checked>
                                     <label class="form-check-label fw-semibold small text-dark" for="modal_feat_{{ f_key }}">
                                         {{ f_info.0 }}
                                     </label>
@@ -199,7 +315,7 @@
 
                     <!-- Policy Binding Selection -->
                     <div class="mb-4">
-                        <label class="form-label fw-bold text-danger"><i class="fa-solid fa-file-shield me-2"></i> Bind Mandatory HR & Operational Policies</label>
+                        <label class="form-label fw-bold text-danger"><i class="fa-solid fa-file-shield me-2"></i> Bind Mandatory HR &amp; Operational Policies</label>
                         <p class="text-muted small mb-2">Select approved HR policies that apply specifically to this role.</p>
                         <div class="row g-2" style="max-height: 150px; overflow-y: auto;">
                             {% for p in approved_policies %}
@@ -220,25 +336,25 @@
                     <!-- System Permission Grants -->
                     <div>
                         <label class="form-label fw-bold text-success"><i class="fa-solid fa-key me-2"></i> System Permission Grants</label>
+                        <p class="text-muted small mb-2">Grant administrative or approval capabilities to everyone assigned this role.</p>
                         <div class="row g-2">
                             {% for p_code, p_label in available_permissions %}
                             <div class="col-md-6">
                                 <div class="form-check p-2 bg-light rounded-3">
                                     <input class="form-check-input ms-0 me-2" type="checkbox" name="permissions" value="{{ p_code }}" id="modal_perm_{{ p_code }}">
                                     <label class="form-check-label fw-semibold small text-dark" for="modal_perm_{{ p_code }}">
-                                        {{ p_label }} (`{{ p_code }}`)
+                                        {{ p_label }}
                                     </label>
                                 </div>
                             </div>
                             {% endfor %}
                         </div>
                     </div>
-
                 </div>
                 <div class="modal-footer border-0">
                     <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
                     <button type="submit" class="btn btn-indigo px-4">
-                        <i class="fa-solid fa-floppy-disk me-1"></i> Save Custom Role
+                        <i class="fa-solid fa-floppy-disk me-1"></i> Save Role
                     </button>
                 </div>
             </form>
@@ -246,39 +362,92 @@
     </div>
 </div>
 
-<!-- Modal: Department Live Tracking Configuration -->
-<div class="modal fade" id="trackingDeptModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
+<!-- Modal: Assign Role, Permissions & Features to an Individual Person -->
+<div class="modal fade" id="personAccessModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content border-0 shadow-lg" style="border-radius: 20px;">
-            <form method="POST" action="{% url 'manage_roles' %}">
+            <form method="POST" action="{% url 'manage_roles' %}" id="personAccessForm">
                 {% csrf_token %}
-                <input type="hidden" name="action" value="save_tracking_departments">
+                <input type="hidden" name="action" value="save_user_access">
+                <input type="hidden" name="target_user_id" id="person_target_user_id">
+                <input type="hidden" name="reset_to_role_defaults" id="person_reset_defaults" value="false">
                 <div class="modal-header border-0 pb-0">
-                    <h5 class="modal-title fw-bold text-indigo"><i class="fa-solid fa-location-dot me-2"></i> Configure Live Tracking Departments</h5>
+                    <div>
+                        <h5 class="modal-title fw-bold text-indigo" id="personModalTitle"><i class="fa-solid fa-user-check me-2"></i> Manage Individual Access</h5>
+                        <p class="text-muted small mb-0" id="personModalSubtitle"></p>
+                    </div>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body p-4">
-                    <p class="text-muted small mb-3">Select which departments should have GPS Live Location Tracking enabled for field & sales operations.</p>
-                    
-                    <div class="card p-3 border-0 bg-light rounded-4">
-                        {% for dept in departments %}
-                        <div class="form-check p-2 bg-white rounded-3 mb-2 border shadow-sm">
-                            <input class="form-check-input ms-0 me-2" type="checkbox" name="tracking_departments" value="{{ dept }}" id="dept_track_{{ forloop.counter }}"
-                                   {% if dept in tracking_departments %}checked{% endif %}>
-                            <label class="form-check-label fw-semibold small text-dark" for="dept_track_{{ forloop.counter }}">
-                                <i class="fa-solid fa-building text-primary me-2"></i> {{ dept }}
-                            </label>
+                    <!-- Role Assignment -->
+                    <div class="mb-4">
+                        <label class="form-label fw-bold text-dark">Assigned System / Custom Role</label>
+                        <select name="user_role" id="person_role_select" class="form-select form-select-lg bg-light border-0" onchange="applyRoleTemplatePreview(this.value)">
+                            {% for r_opt in assignable_roles %}
+                            <option value="{{ r_opt }}">{{ r_opt }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="form-text">Selecting a different role pre-loads that role's default permissions &amp; features below, which you can further customize for this person.</div>
+                    </div>
+
+                    <!-- Per-Person System Permissions -->
+                    <div class="mb-4">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label class="form-label fw-bold text-success mb-0"><i class="fa-solid fa-key me-2"></i> System Permissions for This Person</label>
+                            <div class="d-flex gap-2">
+                                <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none" onclick="toggleCheckboxes('user_permissions', true)">Select All</button>
+                                <span class="text-muted">&bull;</span>
+                                <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none text-secondary" onclick="toggleCheckboxes('user_permissions', false)">Clear</button>
+                            </div>
                         </div>
-                        {% empty %}
-                        <div class="text-muted small py-2">No departments found in organization directory.</div>
-                        {% endfor %}
+                        <div class="row g-2">
+                            {% for p_code, p_label in available_permissions %}
+                            <div class="col-md-6">
+                                <div class="form-check p-2 bg-light rounded-3">
+                                    <input class="form-check-input ms-0 me-2" type="checkbox" name="user_permissions" value="{{ p_code }}" id="person_perm_{{ p_code }}">
+                                    <label class="form-check-label fw-semibold small text-dark" for="person_perm_{{ p_code }}">
+                                        {{ p_label }}
+                                    </label>
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <!-- Per-Person Feature Modules -->
+                    <div>
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label class="form-label fw-bold text-indigo mb-0"><i class="fa-solid fa-cubes me-2"></i> Allowed Feature Modules for This Person</label>
+                            <div class="d-flex gap-2">
+                                <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none" onclick="toggleCheckboxes('user_features', true)">Select All</button>
+                                <span class="text-muted">&bull;</span>
+                                <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none text-secondary" onclick="toggleCheckboxes('user_features', false)">Clear</button>
+                            </div>
+                        </div>
+                        <div class="row g-2" style="max-height: 220px; overflow-y: auto;">
+                            {% for f_key, f_info in feature_registry.items %}
+                            <div class="col-md-6">
+                                <div class="form-check p-2 bg-light rounded-3">
+                                    <input class="form-check-input ms-0 me-2" type="checkbox" name="user_features" value="{{ f_key }}" id="person_feat_{{ f_key }}">
+                                    <label class="form-check-label fw-semibold small text-dark" for="person_feat_{{ f_key }}">
+                                        {{ f_info.0 }}
+                                    </label>
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </div>
                     </div>
                 </div>
-                <div class="modal-footer border-0">
-                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-indigo px-4">
-                        <i class="fa-solid fa-floppy-disk me-1"></i> Save Tracking Departments
+                <div class="modal-footer border-0 d-flex justify-content-between">
+                    <button type="button" class="btn btn-outline-secondary rounded-pill px-3" onclick="resetPersonToRoleDefaults()">
+                        <i class="fa-solid fa-rotate-left me-1"></i> Reset to Role Defaults
                     </button>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-light rounded-pill px-3" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-indigo rounded-pill px-4">
+                            <i class="fa-solid fa-floppy-disk me-1"></i> Save Access
+                        </button>
+                    </div>
                 </div>
             </form>
         </div>
@@ -288,7 +457,14 @@
 
 {% block extra_js %}
 {{ custom_roles|json_script:"custom-roles-data" }}
+{{ people_lookup|json_script:"people-lookup-data" }}
 <script>
+function toggleCheckboxes(inputName, checkedState) {
+    document.querySelectorAll(`input[name="${inputName}"]`).forEach(cb => {
+        cb.checked = checkedState;
+    });
+}
+
 function confirmDeleteRole(btn, roleName) {
     const form = btn.closest('form');
     KyroPeople.confirm({
@@ -305,50 +481,105 @@ function editCustomRole(roleName) {
     const roleInfo = customRolesData[roleName];
     if (!roleInfo) return;
 
-    // Set Role Name (readonly for existing role name to preserve dictionary key)
     const roleNameInput = document.getElementById('modal_role_name');
     roleNameInput.value = roleName;
     roleNameInput.readOnly = true;
 
-    // Set Description
     document.getElementById('modal_description').value = roleInfo.Description || '';
-
-    // Set WFH & Leave Rules
     document.getElementById('modal_wfh_allowed').checked = !!roleInfo.wfh_allowed;
     document.getElementById('modal_max_wfh').value = roleInfo.max_wfh_per_month !== undefined ? roleInfo.max_wfh_per_month : 4;
     document.getElementById('modal_leave_quota').value = roleInfo.leave_quota_annual !== undefined ? roleInfo.leave_quota_annual : 18;
     document.getElementById('modal_blackout').checked = !!roleInfo.blackout_weekends;
 
-    // Set Feature Checkboxes
     const assignedFeatures = roleInfo.Features || [];
     document.querySelectorAll('input[name="features"]').forEach(cb => {
         cb.checked = assignedFeatures.includes(cb.value);
     });
 
-    // Set Policy Checkboxes
     const boundPolicies = roleInfo.Policies || [];
     document.querySelectorAll('input[name="policies"]').forEach(cb => {
         cb.checked = boundPolicies.includes(cb.value);
     });
 
-    // Set Permission Checkboxes
     const grantedPerms = roleInfo.Permissions || [];
     document.querySelectorAll('input[name="permissions"]').forEach(cb => {
         cb.checked = grantedPerms.includes(cb.value);
     });
 
-    // Update Modal Title
     const modalTitle = document.querySelector('#createRoleModal .modal-title');
     if (modalTitle) {
         modalTitle.innerHTML = '<i class="fa-solid fa-user-pen me-2"></i> Edit Role & Permissions: ' + roleName;
     }
 
-    // Open Modal
-    const roleModal = new bootstrap.Modal(document.getElementById('createRoleModal'));
+    const roleModal = bootstrap.Modal.getOrCreateInstance(document.getElementById('createRoleModal'));
     roleModal.show();
 }
 
-// Reset modal when creating a new role
+function openPersonAccessModal(userId) {
+    const peopleData = JSON.parse(document.getElementById('people-lookup-data').textContent || '{}');
+    const person = peopleData[userId];
+    if (!person) return;
+
+    document.getElementById('person_target_user_id').value = person.UserID;
+    document.getElementById('person_reset_defaults').value = 'false';
+    document.getElementById('personModalTitle').innerHTML = '<i class="fa-solid fa-user-check me-2"></i> Manage Access: ' + person.Name;
+    document.getElementById('personModalSubtitle').innerText = `${person.EmployeeID} • ${person.Email} (${person.Department})`;
+
+    const roleSelect = document.getElementById('person_role_select');
+    if (roleSelect) {
+        let hasOpt = Array.from(roleSelect.options).some(o => o.value === person.Role);
+        if (!hasOpt) {
+            const opt = document.createElement('option');
+            opt.value = person.Role;
+            opt.textContent = person.Role;
+            roleSelect.appendChild(opt);
+        }
+        roleSelect.value = person.Role;
+    }
+
+    const perms = person.Permissions || [];
+    document.querySelectorAll('input[name="user_permissions"]').forEach(cb => {
+        cb.checked = perms.includes(cb.value);
+    });
+
+    const feats = person.Features || [];
+    document.querySelectorAll('input[name="user_features"]').forEach(cb => {
+        cb.checked = feats.includes(cb.value);
+    });
+
+    const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('personAccessModal'));
+    modal.show();
+}
+
+function applyRoleTemplatePreview(roleName) {
+    const customRolesData = JSON.parse(document.getElementById('custom-roles-data').textContent || '{}');
+    const roleInfo = customRolesData[roleName];
+    if (!roleInfo) return;
+
+    const perms = roleInfo.Permissions || [];
+    document.querySelectorAll('input[name="user_permissions"]').forEach(cb => {
+        cb.checked = perms.includes(cb.value);
+    });
+
+    const feats = roleInfo.Features || [];
+    document.querySelectorAll('input[name="user_features"]').forEach(cb => {
+        cb.checked = feats.includes(cb.value);
+    });
+}
+
+function resetPersonToRoleDefaults() {
+    document.getElementById('person_reset_defaults').value = 'true';
+    document.getElementById('personAccessForm').submit();
+}
+
+function filterPeopleRows() {
+    const query = (document.getElementById('peopleFilterInput').value || '').toLowerCase().trim();
+    document.querySelectorAll('#peoplePermissionsTable tbody tr.person-row').forEach(row => {
+        const text = row.innerText.toLowerCase();
+        row.style.display = (!query || text.includes(query)) ? '' : 'none';
+    });
+}
+
 document.addEventListener('DOMContentLoaded', function() {
     const createModalEl = document.getElementById('createRoleModal');
     if (createModalEl) {
@@ -362,13 +593,13 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('modal_leave_quota').value = 18;
             document.getElementById('modal_blackout').checked = false;
 
-            document.querySelectorAll('input[name="features"]').forEach(cb => cb.checked = false);
+            document.querySelectorAll('input[name="features"]').forEach(cb => cb.checked = true);
             document.querySelectorAll('input[name="policies"]').forEach(cb => cb.checked = false);
             document.querySelectorAll('input[name="permissions"]').forEach(cb => cb.checked = false);
 
             const modalTitle = document.querySelector('#createRoleModal .modal-title');
             if (modalTitle) {
-                modalTitle.innerHTML = '<i class="fa-solid fa-user-shield me-2"></i> Configure Custom Industry Role';
+                modalTitle.innerHTML = '<i class="fa-solid fa-user-shield me-2"></i> Configure Role & Permissions';
             }
         });
     }

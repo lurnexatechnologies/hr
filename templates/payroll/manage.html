@@ -3,35 +3,178 @@
 {% block title %}Payroll Management - Kyro People{% endblock %}
 {% block nav_manage_payroll %}active{% endblock %}
 
+{% block extra_css %}
+<style>
+    .pm-hero {
+        background: #fff;
+        border-radius: 20px;
+        padding: 1.5rem 1.75rem;
+        box-shadow: 0 1px 3px rgba(17, 24, 39, 0.06), 0 8px 24px rgba(17, 24, 39, 0.04);
+        position: relative;
+        overflow: hidden;
+    }
+    .pm-hero::before {
+        content: "";
+        position: absolute; inset: 0 0 auto 0; height: 4px;
+        background: linear-gradient(90deg, var(--brand-color, #9B5DE5), #6366f1);
+    }
+    .pm-title-icon {
+        width: 48px; height: 48px; flex: 0 0 48px;
+        border-radius: 14px;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: color-mix(in srgb, var(--brand-color, #9B5DE5) 12%, #fff);
+        color: var(--brand-color, #9B5DE5);
+        font-size: 1.25rem;
+    }
+    .pm-title { font-size: 1.5rem; font-weight: 800; color: #111827; letter-spacing: -0.01em; }
+    .pm-industry {
+        background: color-mix(in srgb, var(--brand-color, #9B5DE5) 10%, #fff);
+        color: var(--brand-color, #9B5DE5);
+        font-size: 0.72rem; font-weight: 700;
+        border-radius: 999px; padding: 0.3rem 0.75rem; white-space: nowrap;
+    }
+    .pm-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    .pm-action {
+        display: inline-flex; align-items: center; gap: 0.45rem;
+        padding: 0.5rem 0.95rem;
+        border-radius: 10px;
+        border: 1px solid #e5e7eb;
+        background: #fff;
+        color: #374151;
+        font-size: 0.82rem; font-weight: 600;
+        white-space: nowrap; text-decoration: none;
+        transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .pm-action:hover { background: #f9fafb; border-color: #d1d5db; color: #111827; }
+    .pm-action i { color: #6b7280; }
+    .pm-action.pm-action-brand { color: var(--brand-color, #9B5DE5); border-color: color-mix(in srgb, var(--brand-color, #9B5DE5) 35%, #fff); }
+    .pm-action.pm-action-brand i { color: inherit; }
+    .pm-action.pm-action-brand:hover { background: color-mix(in srgb, var(--brand-color, #9B5DE5) 8%, #fff); }
+    .pm-action.pm-action-danger { color: #dc2626; border-color: #fecaca; }
+    .pm-action.pm-action-danger i { color: inherit; }
+    .pm-action.pm-action-danger:hover { background: #fef2f2; }
+
+    .pm-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.75rem; margin-top: 1.25rem; }
+    .pm-fact {
+        display: flex; align-items: center; gap: 0.75rem;
+        background: #f9fafb; border: 1px solid #f1f2f4;
+        border-radius: 14px; padding: 0.75rem 0.9rem; min-width: 0;
+    }
+    .pm-fact-icon {
+        width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px;
+        display: inline-flex; align-items: center; justify-content: center; font-size: 0.9rem;
+    }
+    .pm-fact-label { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; }
+    .pm-fact-value { font-size: 0.86rem; font-weight: 700; color: #111827; overflow-wrap: break-word; }
+    .pm-fact-wide { grid-column: 1 / -1; }
+    .pm-chip {
+        display: inline-block; max-width: 100%; overflow-wrap: anywhere;
+        background: #fff; border: 1px solid #e9e5ff; color: #5b21b6;
+        border-radius: 999px; padding: 0.15rem 0.6rem;
+        font-size: 0.7rem; font-weight: 700; letter-spacing: 0.02em;
+    }
+
+    #payrollTabs .nav-link { background: #fff; color: #4b5563; border: 1px solid #e5e7eb; box-shadow: none !important; }
+    #payrollTabs .nav-link.active { background: var(--brand-color, #9B5DE5); color: #fff; border-color: transparent; }
+
+    .min-w-0 { min-width: 0; }
+    .pm-month-select { width: auto; min-width: 210px; border-radius: 10px; font-weight: 600; }
+    .pm-past-banner {
+        display: flex; gap: 0.75rem; align-items: flex-start;
+        background: #fffbeb; border: 1px solid #fde68a; color: #92400e;
+        border-radius: 14px; padding: 0.85rem 1rem;
+    }
+    .pm-past-banner > i { margin-top: 0.2rem; }
+    .pm-past-banner a { color: #92400e; font-weight: 700; }
+    .pm-row-blocked td { background: #fafafa; }
+    .pm-row-blocked td:not(:first-child):not(:nth-child(2)) { opacity: 0.55; }
+    .pm-block-badge {
+        display: inline-flex; align-items: center; margin-top: 0.3rem;
+        background: #f3f4f6; color: #4b5563; border-radius: 999px;
+        padding: 0.12rem 0.55rem; font-size: 0.66rem; font-weight: 700; white-space: nowrap;
+    }
+    .pm-block-badge.pm-block-done { background: #ecfdf5; color: #047857; }
+    .pm-month-salary { margin-top: 0.2rem; font-size: 0.68rem; font-weight: 600; color: #b45309; white-space: nowrap; }
+    .pm-run-table thead th { white-space: nowrap; }
+    .pm-run-table td.pm-amt { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+    @media (max-width: 575.98px) {
+        .pm-hero { padding: 1.25rem 1rem; }
+        .pm-title { font-size: 1.25rem; }
+        .pm-actions { width: 100%; }
+        .pm-action { flex: 1 1 calc(50% - 0.5rem); justify-content: center; }
+    }
+</style>
+{% endblock %}
+
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-4">
-    <div>
-        <div class="d-flex align-items-center gap-2">
-            <h4 class="fw-bold text-dark mb-0">Payroll Management</h4>
-            {% if INDUSTRY_PROFILE %}
-            <span class="badge bg-indigo-soft text-indigo fw-bold rounded-pill px-3 py-1">
-                <i class="{{ INDUSTRY_PROFILE.icon|default:'fa-solid fa-industry' }} me-1"></i> {{ INDUSTRY_PROFILE.name }}
-            </span>
-            {% endif %}
+<div class="pm-hero mb-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+        <div class="d-flex align-items-center gap-3 min-w-0">
+            <span class="pm-title-icon"><i class="fa-solid fa-sack-dollar"></i></span>
+            <div class="min-w-0">
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <h4 class="pm-title mb-0">Payroll Management</h4>
+                    {% if INDUSTRY_PROFILE %}
+                    <span class="pm-industry">
+                        <i class="{{ INDUSTRY_PROFILE.icon|default:'fa-solid fa-industry' }} me-1"></i>{{ INDUSTRY_PROFILE.name }}
+                    </span>
+                    {% endif %}
+                </div>
+                <p class="text-muted small mb-0 mt-1">Generate monthly payslips and review payroll history.</p>
+            </div>
         </div>
-        <p class="text-muted smaller mb-0">
-            Manage monthly generation & payroll history. 
-            {% if INDUSTRY_PROFILE.payroll_models %}
-            <span class="ms-2 text-indigo fw-semibold"><i class="fa-solid fa-calculator me-1"></i> Preset Models: {{ INDUSTRY_PROFILE.payroll_models|join:", " }}</span>
-            {% endif %}
-        </p>
+        <div class="pm-actions">
+            <a href="{% url 'final_settlements' %}" class="pm-action">
+                <i class="fa-solid fa-handshake"></i> Final Settlements
+            </a>
+            <a href="{% url 'statutory_arrears' %}" class="pm-action">
+                <i class="fa-solid fa-scale-balanced"></i> Arrears
+            </a>
+            <button type="button" class="pm-action pm-action-brand" data-bs-toggle="modal" data-bs-target="#changeVaultCredentialsModal">
+                <i class="fa-solid fa-key"></i> Vault Credentials
+            </button>
+            <a href="{% url 'payroll_logout' %}" class="pm-action pm-action-danger">
+                <i class="fa-solid fa-right-from-bracket"></i> Lock Vault
+            </a>
+        </div>
     </div>
-    <div class="d-flex gap-2">
-        <div class="alert alert-info py-2 px-3 mb-0 rounded-pill smaller border-0 shadow-sm" style="background: rgba(13, 202, 240, 0.1); color: #055160;">
-            <i class="fa-solid fa-circle-info me-2"></i>
-            <strong>Policy:</strong> LOP Cycle: 27th (Prev) to 26th (Curr) | <strong>Generation Date:</strong> {% if generation_date %}{{ generation_date }}{% else %}30th of month{% endif %}
+
+    <div class="pm-facts">
+        <div class="pm-fact">
+            <span class="pm-fact-icon" style="background:#eef2ff;color:#4f46e5;"><i class="fa-solid fa-calendar-days"></i></span>
+            <div class="min-w-0">
+                <div class="pm-fact-label">LOP Cycle</div>
+                <div class="pm-fact-value">27th (prev) – 26th (current)</div>
+            </div>
         </div>
-        <button type="button" class="btn btn-outline-primary shadow-sm rounded-pill px-4 py-2 fw-bold" data-bs-toggle="modal" data-bs-target="#changeVaultCredentialsModal">
-            <i class="fa-solid fa-key me-2"></i> Vault Credentials
-        </button>
-        <a href="{% url 'payroll_logout' %}" class="btn btn-outline-danger shadow-sm rounded-pill px-4 py-2 fw-bold">
-            <i class="fa-solid fa-right-from-bracket me-2"></i> Logout
-        </a>
+        <div class="pm-fact">
+            <span class="pm-fact-icon" style="background:#ecfdf5;color:#059669;"><i class="fa-solid fa-calendar-check"></i></span>
+            <div class="min-w-0">
+                <div class="pm-fact-label">Generation Date</div>
+                <div class="pm-fact-value">{% if generation_date %}{{ generation_date }}{% else %}30th{% endif %} of month</div>
+            </div>
+        </div>
+        <div class="pm-fact">
+            <span class="pm-fact-icon" style="background:#fff7ed;color:#ea580c;"><i class="fa-solid fa-users"></i></span>
+            <div class="min-w-0">
+                <div class="pm-fact-label">{{ run_month_label }}</div>
+                <div class="pm-fact-value">{{ run_eligible_count }} of {{ total_run }} ready to run</div>
+            </div>
+        </div>
+        {% if INDUSTRY_PROFILE.payroll_models %}
+        <div class="pm-fact pm-fact-wide">
+            <span class="pm-fact-icon" style="background:#f5f3ff;color:#7c3aed;"><i class="fa-solid fa-calculator"></i></span>
+            <div class="min-w-0">
+                <div class="pm-fact-label">Preset Models</div>
+                <div class="d-flex flex-wrap gap-1 mt-1">
+                    {% for model in INDUSTRY_PROFILE.payroll_models %}
+                    <span class="pm-chip">{{ model }}</span>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        {% endif %}
     </div>
 </div>
 
@@ -52,19 +195,29 @@
 <div class="tab-content" id="payrollTabsContent">
     <!-- Tab 1: Generation -->
     <div class="tab-pane fade show active" id="generate" role="tabpanel">
-        <form id="payrollForm" action="{% url 'manage_payroll' %}" method="POST" data-global-esi="{% if global_esi %}{{ global_esi }}{% endif %}" data-basic-pct="{{ basic_pct|default:0.40 }}" data-hra-pct="{{ hra_pct|default:0.40 }}" data-pf-enabled="{{ pf_enabled|default:'True' }}" data-tds-enabled="{{ tds_enabled|default:'True' }}" data-emp-pf-pct="{{ emp_pf_pct|default:0.12 }}" data-std-deduction="{{ std_deduction|default:75000 }}">
+        <form id="payrollForm" action="{% url 'manage_payroll' %}" method="POST" data-preview-url="{% url 'payroll_preview' %}">
             {% csrf_token %}
+            <input type="hidden" name="payroll_month" id="payrollMonthValue" value="{{ run_month_value }}">
             <div class="card border-0 shadow-sm" style="border-radius: 20px;">
-                <div class="card-header bg-white pt-4 pb-2 border-0 d-flex justify-content-between align-items-center">
-                    <h6 class="fw-bold mb-0">Run Monthly Payroll</h6>
-                    <div class="d-flex align-items-center gap-3">
+                <div class="card-header bg-white pt-4 pb-3 border-0 d-flex flex-wrap justify-content-between align-items-center gap-3" style="border-radius: 20px 20px 0 0;">
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <h6 class="fw-bold mb-0">Run Payroll for</h6>
+                        <select id="payrollMonthSelect" class="form-select form-select-sm pm-month-select" aria-label="Payroll month">
+                            {% for m in month_choices %}
+                            <option value="{{ m.value }}" {% if m.selected %}selected{% endif %}>{{ m.label }}{% if m.is_current %} &middot; current{% elif m.generated %} &middot; {{ m.generated }} generated{% endif %}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="d-flex flex-wrap align-items-center gap-3">
                         <button type="button" class="btn btn-outline-secondary btn-sm shadow-sm rounded-pill px-3 fw-bold" data-bs-toggle="modal" data-bs-target="#esiSettingsModal">
                             <i class="fa-solid fa-gear me-1"></i> ESI Settings
                         </button>
+                        {% if not is_past_month %}
                         <div class="form-check form-switch mb-0">
                             <input class="form-check-input" type="checkbox" role="switch" id="toggleIncrement">
                             <label class="form-check-label small fw-bold text-muted cursor-pointer" for="toggleIncrement"><i class="fa-solid fa-chart-line text-primary me-1"></i> Increment (%)</label>
                         </div>
+                        {% endif %}
                         <div class="form-check form-switch mb-0">
                             <input class="form-check-input" type="checkbox" role="switch" id="toggleBonus">
                             <label class="form-check-label small fw-bold text-muted cursor-pointer" for="toggleBonus"><i class="fa-solid fa-gift text-success me-1"></i> Bonus (₹)</label>
@@ -78,9 +231,23 @@
                         </button>
                     </div>
                 </div>
+                {% if is_past_month %}
+                <div class="pm-past-banner mx-3 mx-md-4 mb-3">
+                    <i class="fa-solid fa-clock-rotate-left"></i>
+                    <div>
+                        <div class="fw-bold">Generating payroll for an earlier month: {{ run_month_label }}</div>
+                        <div class="small">
+                            Uses attendance from {{ run_cycle_start|date:"j M" }} to {{ run_cycle_end|date:"j M Y" }}, and payslips are dated {{ run_month_label }}.
+                            Earlier months run in order, so employees who already have this month's payslip, or a later one, can't be selected; correct those through <a href="{% url 'statutory_arrears' %}">Arrears</a>.
+                            Increments apply from the current month only.
+                            {{ run_eligible_count }} of {{ total_run }} employee{{ total_run|pluralize }} can be included.
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
                 <div class="card-body p-0">
                     <div class="table-responsive">
-                        <table class="table table-hover align-middle mb-0">
+                        <table class="table table-hover align-middle mb-0 pm-run-table">
                             <thead class="bg-light text-muted" style="font-size: 0.7rem; font-weight: 700; text-transform: uppercase;">
                                 <tr>
                                     <th class="ps-4 border-0 py-3" style="width: 50px;">Select</th>
@@ -102,7 +269,7 @@
                             </thead>
                             <tbody>
                                 {% for item in payroll_data %}
-                                <tr class="employee-row" 
+                                <tr class="employee-row{% if item.block %} pm-row-blocked{% endif %}"
                                     data-emp-id="{{ item.employee.EmployeeID }}"
                                     data-salary-pa="{{ item.employee.SalaryPA|default:0 }}"
                                     data-is-pf="{{ item.employee.is_pf_applicable|default:'True' }}"
@@ -110,7 +277,7 @@
                                     data-total-days="{{ item.attendance.total_days }}">
                                     <td class="ps-4">
                                         <div class="form-check">
-                                            <input class="form-check-input employee-check" type="checkbox" name="selected_employees" value="{{ item.employee.EmployeeID }}">
+                                            <input class="form-check-input employee-check" type="checkbox" name="selected_employees" value="{{ item.employee.EmployeeID }}" {% if item.block %}disabled title="{{ item.block }}"{% endif %}>
                                         </div>
                                     </td>
                                     <td class="py-4">
@@ -118,10 +285,16 @@
                                             <div>
                                                 <div class="fw-bold text-dark smaller">{{ item.employee.FirstName }} {{ item.employee.LastName }}</div>
                                                 <div class="text-muted smaller" style="font-size: 0.7rem;">{{ item.employee.EmployeeID }}</div>
+                                                {% if item.block %}
+                                                <span class="pm-block-badge{% if item.block == 'Already generated' %} pm-block-done{% endif %}">
+                                                    <i class="fa-solid {% if item.block == 'Already generated' %}fa-circle-check{% elif item.block == 'Awaiting approval' %}fa-hourglass-half{% else %}fa-lock{% endif %} me-1"></i>{{ item.block }}
+                                                </span>
+                                                {% endif %}
                                             </div>
                                         </div>
                                     </td>
-                                    <td class="fw-bold text-primary smaller text-nowrap">₹ {{ item.employee.SalaryPA|default:"-" }}</td>
+                                    <td class="fw-bold text-primary smaller pm-amt">{% if item.employee.SalaryPA %}₹ {{ item.employee.SalaryPA }}{% else %}<span class="text-muted fw-normal">Not set</span>{% endif %}
+                                        {% if item.month_salary %}<div class="pm-month-salary" title="Salary in effect in {{ run_month_label }}; this month is calculated on it">₹ {{ item.month_salary|floatformat:2 }} in {{ run_month_label }}</div>{% endif %}</td>
                                     <td class="smaller col-increment" style="display: none;">
                                         <input type="number" name="increment_{{ item.employee.EmployeeID }}" 
                                                class="form-control form-control-sm increment-input" 
@@ -146,14 +319,14 @@
                                             <input type="number" name="manual_lop_days_{{ item.employee.EmployeeID }}" class="form-control form-control-sm" placeholder="Days" min="0" max="31" step="0.5" style="font-size: 0.7rem;">
                                         </div>
                                     </td>
-                                    <td class="text-dark smaller">₹ <span id="basic_{{ item.employee.EmployeeID }}">{{ item.preview.Basic }}</span></td>
-                                    <td class="text-dark smaller">₹ <span id="hra_{{ item.employee.EmployeeID }}">{{ item.preview.HRA }}</span></td>
-                                    <td class="text-danger smaller">₹ <span id="lop_deduction_{{ item.employee.EmployeeID }}">{{ item.preview.LOPDeduction }}</span> <br><small class="text-muted opacity-75">(<span id="lop_days_text_{{ item.employee.EmployeeID }}">{{ item.attendance.lop_days }}</span>d)</small></td>
-                                    <td class="text-danger smaller">₹ <span id="pf_{{ item.employee.EmployeeID }}">{{ item.preview.PF }}</span></td>
-                                    <td class="text-danger smaller">₹ <span id="esi_{{ item.employee.EmployeeID }}">{{ item.preview.ESI }}</span></td>
-                                    <td class="text-danger smaller">₹ <span id="tds_{{ item.employee.EmployeeID }}">{{ item.preview.TDS }}</span></td>
-                                    <td class="text-danger smaller">₹ <span id="total_deductions_{{ item.employee.EmployeeID }}">{{ item.preview.TotalDeductions }}</span></td>
-                                    <td class="fw-bold text-success smaller">₹ <span id="net_pay_{{ item.employee.EmployeeID }}">{{ item.preview.NetPay }}</span></td>
+                                    <td class="text-dark smaller pm-amt">₹ <span id="basic_{{ item.employee.EmployeeID }}">{{ item.preview.Basic }}</span></td>
+                                    <td class="text-dark smaller pm-amt">₹ <span id="hra_{{ item.employee.EmployeeID }}">{{ item.preview.HRA }}</span></td>
+                                    <td class="text-danger smaller pm-amt">₹ <span id="lop_deduction_{{ item.employee.EmployeeID }}">{{ item.preview.LOPDeduction }}</span> <br><small class="text-muted opacity-75">(<span id="lop_days_text_{{ item.employee.EmployeeID }}">{{ item.attendance.lop_days }}</span>d)</small></td>
+                                    <td class="text-danger smaller pm-amt">₹ <span id="pf_{{ item.employee.EmployeeID }}">{{ item.preview.PF }}</span></td>
+                                    <td class="text-danger smaller pm-amt">₹ <span id="esi_{{ item.employee.EmployeeID }}">{{ item.preview.ESI }}</span></td>
+                                    <td class="text-danger smaller pm-amt">₹ <span id="tds_{{ item.employee.EmployeeID }}">{{ item.preview.TDS }}</span></td>
+                                    <td class="text-danger smaller pm-amt">₹ <span id="total_deductions_{{ item.employee.EmployeeID }}">{{ item.preview.TotalDeductions }}</span></td>
+                                    <td class="fw-bold text-success smaller pm-amt">₹ <span id="net_pay_{{ item.employee.EmployeeID }}">{{ item.preview.NetPay }}</span></td>
                                 </tr>
                                 {% endfor %}
                             </tbody>
@@ -298,15 +471,17 @@
 
 <script>
     const payrollForm = document.getElementById('payrollForm');
-    const GLOBAL_ESI_AMOUNT = (payrollForm && payrollForm.dataset.globalEsi) ? parseFloat(payrollForm.dataset.globalEsi) : null;
-    const BASIC_PCT = (payrollForm && payrollForm.dataset.basicPct) ? parseFloat(payrollForm.dataset.basicPct) : 0.40;
-    const HRA_PCT = (payrollForm && payrollForm.dataset.hraPct) ? parseFloat(payrollForm.dataset.hraPct) : 0.40;
-    const PF_ENABLED = (payrollForm && payrollForm.dataset.pfEnabled) ? payrollForm.dataset.pfEnabled === 'True' : true;
-    const TDS_ENABLED = (payrollForm && payrollForm.dataset.tdsEnabled) ? payrollForm.dataset.tdsEnabled === 'True' : true;
-    const EMP_PF_PCT = (payrollForm && payrollForm.dataset.empPfPct) ? parseFloat(payrollForm.dataset.empPfPct) : 0.12;
-    const STD_DEDUCTION = (payrollForm && payrollForm.dataset.stdDeduction) ? parseFloat(payrollForm.dataset.stdDeduction) : 75000;
+    const PREVIEW_URL = payrollForm ? payrollForm.dataset.previewUrl : null;
 
     document.addEventListener('DOMContentLoaded', function() {
+        const monthSelect = document.getElementById('payrollMonthSelect');
+        if (monthSelect) {
+            monthSelect.addEventListener('change', function() {
+                const params = new URLSearchParams({ month: this.value, active_tab: 'generate' });
+                window.location.search = params.toString();
+            });
+        }
+
         const selectAll = document.getElementById('selectAll');
         const employeeChecks = document.querySelectorAll('.employee-check');
         const runBtn = document.getElementById('runPayrollBtn');
@@ -314,7 +489,7 @@
 
         selectAll.addEventListener('change', function() {
             employeeChecks.forEach(check => {
-                check.checked = selectAll.checked;
+                if (!check.disabled) check.checked = selectAll.checked;
             });
         });
 
@@ -430,7 +605,9 @@
                 if (this.value === 'manual') {
                     container.style.display = 'block';
                     if (manualInput) {
-                        manualInput.value = '0';
+                        // Start from the attendance-based LOP so switching mode alone doesn't change the pay
+                        const row = this.closest('tr');
+                        manualInput.value = parseFloat(row && row.dataset.autoLop) || 0;
                     }
                 } else {
                     container.style.display = 'none';
@@ -450,89 +627,62 @@
             });
         });
 
-        function updateEmployeePayroll(empId) {
-            const row = document.querySelector(`tr[data-emp-id="${empId}"]`);
-            if (!row) return;
+        // Recalculate a row with the server-side payroll engine so the preview always matches the run
+        const previewTimers = {};
+        const previewSeq = {};
+        const formatCurrency = (num) => Number(num || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const PREVIEW_AMOUNT_FIELDS = ['basic', 'hra', 'lop_deduction', 'pf', 'esi', 'tds', 'total_deductions', 'net_pay'];
 
-            const salaryPA = parseFloat(row.dataset.salaryPa) || 0;
-            const isPF = row.dataset.isPf === 'True';
-            const totalDays = parseFloat(row.dataset.totalDays) || 30;
-            const autoLop = parseFloat(row.dataset.autoLop) || 0;
+        // Show the server-rendered amounts in the same format the live updates use
+        document.querySelectorAll('tr.employee-row').forEach(row => {
+            PREVIEW_AMOUNT_FIELDS.forEach(field => {
+                const span = document.getElementById(`${field}_${row.dataset.empId}`);
+                if (span && span.innerText.trim() !== '') span.innerText = formatCurrency(span.innerText.replace(/,/g, ''));
+            });
+        });
+
+        function updateEmployeePayroll(empId) {
+            clearTimeout(previewTimers[empId]);
+            previewTimers[empId] = setTimeout(() => fetchEmployeePreview(empId), 300);
+        }
+
+        function fetchEmployeePreview(empId) {
+            const row = document.querySelector(`tr[data-emp-id="${empId}"]`);
+            if (!row || !PREVIEW_URL) return;
 
             const incrementInput = document.querySelector(`input[name="increment_${empId}"]`);
-            const incrementPercent = parseFloat(incrementInput.value) || 0;
-            const incrementAmount = salaryPA * (incrementPercent / 100);
-
             const bonusInput = document.querySelector(`input[name="bonus_${empId}"]`);
-            const bonusAmount = parseFloat(bonusInput.value) || 0;
-            
             const lopModeSelect = document.querySelector(`select[name="lop_mode_${empId}"]`);
-            const lopMode = lopModeSelect.value;
-            
-            let lopDays = autoLop;
-            if (lopMode === 'manual') {
-                const manualInput = document.querySelector(`input[name="manual_lop_days_${empId}"]`);
-                lopDays = parseFloat(manualInput.value) || 0;
-            }
+            const manualInput = document.querySelector(`input[name="manual_lop_days_${empId}"]`);
 
-            const currentAnnual = salaryPA + incrementAmount;
-            const monthlyCTC = currentAnnual / 12;
+            const body = new FormData();
+            body.append('csrfmiddlewaretoken', form.querySelector('[name=csrfmiddlewaretoken]').value);
+            body.append('emp_id', empId);
+            body.append('payroll_month', document.getElementById('payrollMonthValue').value);
+            body.append('increment_percent', incrementInput ? incrementInput.value : '');
+            body.append('bonus', bonusInput ? bonusInput.value : '');
+            body.append('lop_mode', lopModeSelect ? lopModeSelect.value : 'automatic');
+            body.append('manual_lop_days', manualInput ? manualInput.value : '');
 
-            const basic = BASIC_PCT * monthlyCTC;
-            const hra = HRA_PCT * monthlyCTC;
-            const special = Math.max(0, monthlyCTC - (basic + hra));
-            const gross = basic + hra + special;
+            // Only the latest request for a row may update it, so a slow earlier reply can't overwrite newer figures
+            const seq = (previewSeq[empId] || 0) + 1;
+            previewSeq[empId] = seq;
 
-            const perDay = totalDays > 0 ? gross / totalDays : 0;
-            const lopDeduction = perDay * lopDays;
-            const adjustedGross = gross - lopDeduction;
-
-            let pf = 0;
-            if (PF_ENABLED && isPF) pf = EMP_PF_PCT * basic;
-
-            let esi = 0;
-            if (GLOBAL_ESI_AMOUNT !== null) {
-                esi = GLOBAL_ESI_AMOUNT;
-            }
-
-            let pt = 0;
-            if (adjustedGross > 20000) {
-                pt = 200;
-            } else if (adjustedGross > 15000) {
-                pt = 150;
-            }
-
-            // TDS Logic (New Regime - Dynamic Org Settings)
-            let tds = 0;
-            if (TDS_ENABLED) {
-            const stdDeduction = STD_DEDUCTION;
-            const taxableIncome = Math.max(0, currentAnnual - stdDeduction);
-
-            if (taxableIncome > 700000) {
-                let tax = 0;
-                if (taxableIncome > 300000) tax += Math.min(taxableIncome - 300000, 400000) * 0.05;
-                if (taxableIncome > 700000) tax += Math.min(taxableIncome - 700000, 300000) * 0.10;
-                if (taxableIncome > 1000000) tax += Math.min(taxableIncome - 1000000, 200000) * 0.15;
-                if (taxableIncome > 1200000) tax += Math.min(taxableIncome - 1200000, 300000) * 0.20;
-                if (taxableIncome > 1500000) tax += (taxableIncome - 1500000) * 0.30;
-                tds = (tax * 1.04) / 12;
-            }
-            }
-
-            const totalDeductions = pf + esi + pt + tds;
-            const netPay = (adjustedGross - totalDeductions) + bonusAmount;
-
-            const formatCurrency = (num) => num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-            document.getElementById(`basic_${empId}`).innerText = formatCurrency(basic);
-            document.getElementById(`hra_${empId}`).innerText = formatCurrency(hra);
-            document.getElementById(`lop_deduction_${empId}`).innerText = formatCurrency(lopDeduction);
-            document.getElementById(`lop_days_text_${empId}`).innerText = lopDays;
-            document.getElementById(`pf_${empId}`).innerText = formatCurrency(pf);
-            document.getElementById(`esi_${empId}`).innerText = formatCurrency(esi);
-            document.getElementById(`tds_${empId}`).innerText = formatCurrency(tds);
-            document.getElementById(`total_deductions_${empId}`).innerText = formatCurrency(totalDeductions);
-            document.getElementById(`net_pay_${empId}`).innerText = formatCurrency(netPay);
+            fetch(PREVIEW_URL, { method: 'POST', body: body, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+                .then(res => res.ok ? res.json() : Promise.reject(res.status))
+                .then(data => {
+                    if (previewSeq[empId] !== seq) return;
+                    document.getElementById(`basic_${empId}`).innerText = formatCurrency(data.Basic);
+                    document.getElementById(`hra_${empId}`).innerText = formatCurrency(data.HRA);
+                    document.getElementById(`lop_deduction_${empId}`).innerText = formatCurrency(data.LOPDeduction);
+                    document.getElementById(`lop_days_text_${empId}`).innerText = data.LOPDays;
+                    document.getElementById(`pf_${empId}`).innerText = formatCurrency(data.PF);
+                    document.getElementById(`esi_${empId}`).innerText = formatCurrency(data.ESI);
+                    document.getElementById(`tds_${empId}`).innerText = formatCurrency(data.TDS);
+                    document.getElementById(`total_deductions_${empId}`).innerText = formatCurrency(data.TotalDeductions);
+                    document.getElementById(`net_pay_${empId}`).innerText = formatCurrency(data.NetPay);
+                })
+                .catch(err => console.error('Payroll preview failed', err));
         }
 
         // --- History Filtering Logic ---
@@ -654,16 +804,30 @@
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content border-0 shadow" style="border-radius: 15px;">
             <div class="modal-header bg-light border-0">
-                <h5 class="modal-title fw-bold" id="esiSettingsModalLabel"><i class="fa-solid fa-gear text-muted me-2"></i>Global ESI Configuration</h5>
+                <h5 class="modal-title fw-bold" id="esiSettingsModalLabel"><i class="fa-solid fa-gear text-muted me-2"></i>ESI Configuration</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <form action="{% url 'update_esi_config' %}" method="POST" id="esiConfigForm">
                 {% csrf_token %}
                 <div class="modal-body p-4">
-                    <p class="text-muted small mb-4">Set a fixed ESI deduction amount for all eligible employees. Leave blank if you do not want to deduct ESI.</p>
-                    <div class="mb-3">
-                        <label for="esi_amount" class="form-label fw-bold smaller text-muted">Fixed ESI Amount (₹)</label>
-                        <input type="number" class="form-control" id="esi_amount" name="esi_amount" value="{{ global_esi|default:'' }}" placeholder="e.g. 150" min="0" step="1">
+                    <p class="text-muted small mb-4">ESI is deducted as a percentage of gross wages for employees whose regular monthly gross is within the wage ceiling. An employee covered at the start of a contribution period (Apr&ndash;Sep or Oct&ndash;Mar) stays covered until it ends.</p>
+                    <div class="form-check form-switch mb-3">
+                        <input class="form-check-input" type="checkbox" name="esi_enabled" id="esi_enabled" {% if esi_settings.enabled %}checked{% endif %}>
+                        <label class="form-check-label fw-bold smaller text-muted" for="esi_enabled">Deduct ESI</label>
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-md-4">
+                            <label for="esi_employee_percent" class="form-label fw-bold smaller text-muted">Employee %</label>
+                            <input type="number" class="form-control" id="esi_employee_percent" name="esi_employee_percent" value="{{ esi_settings.employee_rate }}" min="0" step="0.01">
+                        </div>
+                        <div class="col-md-4">
+                            <label for="esi_employer_percent" class="form-label fw-bold smaller text-muted">Employer %</label>
+                            <input type="number" class="form-control" id="esi_employer_percent" name="esi_employer_percent" value="{{ esi_settings.employer_rate }}" min="0" step="0.01">
+                        </div>
+                        <div class="col-md-4">
+                            <label for="esi_wage_ceiling" class="form-label fw-bold smaller text-muted">Wage ceiling (₹/month)</label>
+                            <input type="number" class="form-control" id="esi_wage_ceiling" name="esi_wage_ceiling" value="{{ esi_settings.ceiling|floatformat:0 }}" min="0" step="1">
+                        </div>
                     </div>
                 </div>
                 <div class="modal-footer border-0">

@@ -78,6 +78,5 @@ urlpatterns = [
 
     # Tenant Billing routes
     path('billing/dashboard/', billing_views.TenantBillingDashboardView.as_view(), name='tenant_billing_dashboard'),
-    path('billing/pay/', billing_views.TenantBillingPaymentView.as_view(), name='tenant_billing_payment'),
     path('billing/invoice/<str:period_start>/', billing_views.InvoiceDetailView.as_view(), name='billing_invoice_detail'),
 ]

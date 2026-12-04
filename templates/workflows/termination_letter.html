@@ -1,0 +1,93 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Termination Letter - {{ employee.FirstName }} {{ employee.LastName }}</title>
+    {% if not is_pdf %}
+    <link href="{% static 'vendor/google-fonts/inter.css' %}" rel="stylesheet">
+    <link href="{% static 'css/lurnexastyles.css' %}" rel="stylesheet">
+    {% endif %}
+    <style>
+        {% if is_pdf %}
+        @page { size: A4; margin: 2.5cm 2cm 2.5cm 2cm; }
+        body { font-family: 'Helvetica', 'Arial', sans-serif; background-color: #ffffff; color: black; line-height: 1.6; font-size: 14px; }
+        .letter-container { padding: 0; background: none; box-shadow: none; max-width: 100%; }
+        {% endif %}
+        .header { text-align: right; margin-bottom: 30px; }
+        .company-name { font-size: 26px; font-weight: bold; color: black; text-transform: uppercase; }
+        .letter-meta { margin-bottom: 30px; font-size: 14px; }
+        .letter-subject { text-align: center; font-size: 18px; font-weight: bold; text-decoration: underline; margin-bottom: 30px; color: black; text-transform: uppercase; }
+        .content p { margin-bottom: 16px; font-size: 14px; text-align: justify; }
+        .grounds { border-left: 3px solid #333; padding: 6px 12px; margin: 0 0 16px 0; white-space: pre-line; font-size: 14px; text-align: justify; }
+        .signature-section { margin-top: 40px; }
+        .signature-line { border-top: 1px solid #333; width: 200px; margin-bottom: 8px; }
+    </style>
+</head>
+<body>
+    {% if not is_pdf %}
+    <button class="print-btn no-print" onclick="window.print()">Print / Save as PDF</button>
+    {% endif %}
+
+    <div class="letter-container">
+        <div class="header">
+            <span class="company-name">{{ org_name }}</span>
+        </div>
+
+        <div class="letter-meta">
+            <div><strong>Date:</strong> {{ letter_date }}</div>
+            <div style="margin-top: 12px;">
+                <strong>To,</strong><br>
+                {{ employee.FirstName }} {{ employee.LastName }}<br>
+                Employee ID: {{ employee.EmployeeID }}<br>
+                {% if employee.Designation %}{{ employee.Designation }}{% if employee.Department %}, {{ employee.Department }}{% endif %}<br>{% endif %}
+            </div>
+        </div>
+
+        <div class="letter-subject">Termination of Employment</div>
+
+        <div class="content">
+            <p>Dear {{ employee.FirstName }} {{ employee.LastName }},</p>
+
+            <p>This letter is to formally notify you that your employment with <strong>{{ org_name }}</strong>{% if joined_date_fmt %}, which commenced on <strong>{{ joined_date_fmt }}</strong>,{% endif %} is terminated. Your last working day with the organization is <strong>{{ lwd_fmt }}</strong>.</p>
+
+            <p>This decision has been taken on the grounds of <strong>{{ record.TerminationType|lower }}</strong>, as set out below:</p>
+            <div class="grounds">{{ record.Grounds }}</div>
+
+            {% if record.NoticeHandling == 'Pay in Lieu of Notice' %}
+            <p>You will be paid in lieu of your notice period. This amount will be included in your full and final settlement.</p>
+            {% elif record.NoticeHandling == 'Notice Waived' %}
+            <p>The notice period applicable to your employment has been waived.</p>
+            {% else %}
+            <p>You are required to serve your notice period and continue to discharge your duties until your last working day.</p>
+            {% endif %}
+
+            {% if record.AccessRevokedImmediately %}
+            <p>Your access to company systems, premises and the employee portal has been revoked with immediate effect.</p>
+            {% endif %}
+
+            <p>Please return all company property in your possession, including laptops, devices, identity and access cards, and documents, on or before your last working day. Your full and final settlement, including salary for days worked and any other dues payable to you, will be paid within two working days of your last working day, as required under the Code on Wages, 2019.</p>
+
+            <p>You remain bound by the confidentiality obligations of your employment after your last working day.</p>
+        </div>
+
+        <div class="closing">
+            For <strong>{{ org_name }}</strong>,
+        </div>
+
+        <div class="signature-section">
+            {% if signature_stamp_base64 %}
+            <div style="margin-bottom: 5px; height: 110px;">
+                <img src="{{ signature_stamp_base64 }}" alt="Authorized Signature & Stamp" style="height: 110px; width: auto;" />
+            </div>
+            {% else %}
+            <div style="height: 110px;"></div>
+            {% endif %}
+            <div class="signature-line"></div>
+            <div class="signatory-name">Human Resources Department</div>
+            <div class="signatory-title">{{ org_name }}</div>
+        </div>
+    </div>
+</body>
+</html>

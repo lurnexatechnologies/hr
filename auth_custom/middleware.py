@@ -6,25 +6,26 @@ import time as _time
 import uuid
 from django.shortcuts import redirect
 from django.contrib import messages
-from core.features import PLAN_FEATURES, PLAN_LIMITS
+from core.features import PLAN_FEATURES, DEFAULT_PLAN, normalize_plan, get_org_features, is_org_suspended
 
 logger = logging.getLogger(__name__)
 
-# Simple in-memory cache: {org_id: (org_data, timestamp)}
+# Last copy of each org read successfully: {org_id: (org_data, timestamp)}.
+# Production runs several gunicorn workers, and invalidating only reaches the worker
+# that saved, so serving from this cache left the other workers on the old settings.
+# The org is therefore read on every request, and this copy is used only when that read fails.
 _org_cache = {}
-_ORG_CACHE_TTL = 60  # seconds
 
 def _get_org_cached(org_id):
-    """Load org from DynamoDB with 60s in-memory TTL cache."""
+    """Load the org from DynamoDB, falling back to the last good copy if DynamoDB errors."""
     cached = _org_cache.get(org_id)
-    if cached and (_time.time() - cached[1]) < _ORG_CACHE_TTL:
-        return cached[0]
     from core.dynamodb_service import OrganizationsTable
     try:
         org = OrganizationsTable.get_item({'OrgID': org_id})
         if org:
             _org_cache[org_id] = (org, _time.time())
             return org
+        _org_cache.pop(org_id, None)
     except Exception as e:
         logger.error(f"Error fetching organization details: {e}")
         if cached:
@@ -33,11 +34,71 @@ def _get_org_cached(org_id):
 
 
 def invalidate_org_cache(org_id=None):
-    """Invalidate the in-memory org cache. If org_id is given, only that entry is removed; otherwise the entire cache is cleared."""
+    """Drop the fallback copy of an org (or of every org when org_id is None)."""
     if org_id:
         _org_cache.pop(org_id, None)
     else:
         _org_cache.clear()
+
+
+def _attach_org_context(request, user_data):
+    """Load the user's org and set request.org, user.plan, user.features and user.role_policies from it."""
+    org_id = request.user.org_id
+    org = _get_org_cached(org_id) if org_id else None
+
+    if not org and org_id:
+        # Never substitute another tenant's org (e.g. after a transient
+        # DynamoDB error); fall through to the default plan below instead
+        logger.error(f"Organization {org_id} could not be loaded for user {user_data.get('UserID')}")
+
+    if org:
+        request.user.org = org
+        request.org = org
+        request.user.plan = normalize_plan(org.get('Plan'))
+        org_features = get_org_features(org)
+        custom_roles = org.get('CustomRoles', {}) or {}
+        raw_role = (user_data.get('Role') or getattr(request.user, 'raw_role', '') or getattr(request.user, 'role', '')).strip()
+        user_role = getattr(request.user, 'role', '')
+        role_upper = (raw_role or user_role).strip().upper()
+
+        # Super Admin always sees every feature enabled for the organization.
+        # Other roles also inherit all org_features by default until HR / Super Admin
+        # explicitly customizes that role's feature list (FeaturesCustomized=True).
+        role_cfg = None
+        if isinstance(custom_roles, dict):
+            role_cfg = custom_roles.get(raw_role)
+            if role_cfg is None and user_role:
+                role_cfg = custom_roles.get(user_role)
+        if (
+            role_upper not in ['SUPER ADMIN', 'SUPERADMIN']
+            and isinstance(role_cfg, dict)
+            and role_cfg.get('FeaturesCustomized') is True
+        ):
+            role_feats = role_cfg.get('Features') or []
+            effective_feats = set(role_feats) & org_features
+        else:
+            effective_feats = set(org_features)
+
+        if isinstance(role_cfg, dict):
+            request.user.role_policies = role_cfg.get('Policies', [])
+        else:
+            request.user.role_policies = []
+
+        # Per-user feature overrides set by HR / Super Admin
+        if user_data.get('FeaturesCustomized') is True:
+            effective_feats = set(user_data.get('FeaturesOverride') or []) & org_features
+        else:
+            if user_data.get('FeaturesOverride'):
+                effective_feats |= (set(user_data.get('FeaturesOverride') or []) & org_features)
+            if user_data.get('FeaturesRevoked') and role_upper not in ['SUPER ADMIN', 'SUPERADMIN']:
+                effective_feats -= set(user_data.get('FeaturesRevoked') or [])
+
+        request.user.features = list(effective_feats)
+    else:
+        request.user.plan = DEFAULT_PLAN
+        request.user.features = list(PLAN_FEATURES[DEFAULT_PLAN])
+        request.user.role_policies = []
+    return org
 
 
 def get_user_permissions(user_data, org):
@@ -52,68 +113,71 @@ def get_user_permissions(user_data, org):
     
     if role_upper in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
         # Platform admins get everything
-        return ['payroll_access', 'employee_write', 'employee_read', 'leave_approve', 'expense_approve']
+        return [
+            'payroll_access', 'pf_access', 'historical_payroll_access',
+            'employee_write', 'employee_read', 'leave_approve', 'expense_approve'
+        ]
     elif role_upper in ['SUPER ADMIN', 'SUPERADMIN']:
-        # Super admin gets all tenant privileges except payroll
+        # Super admin gets all tenant privileges except payroll/PF (unless designated)
+        effective_permissions.update([
+            'employee_write', 'employee_read', 'leave_approve', 'expense_approve', 'historical_payroll_access'
+        ])
+    elif role_upper in ['HR ADMIN', 'HRADMIN', 'HR']:
         effective_permissions.update(['employee_write', 'employee_read', 'leave_approve', 'expense_approve'])
-        
+    elif role_upper == 'MANAGER':
+        effective_permissions.update(['employee_read', 'leave_approve'])
+
     # 2. Check CustomRoles defined in the organization
     custom_roles = {}
-    if org:
+    if org and isinstance(org.get('CustomRoles'), dict):
         custom_roles = org.get('CustomRoles', {})
-        
-    if role_raw in custom_roles:
-        # Load permissions from dynamic custom roles registry
-        effective_permissions.update(custom_roles[role_raw].get('Permissions', []))
-    else:
-        # Fallback to standard defaults
-        if role_upper in ['HR ADMIN', 'HRADMIN', 'HR']:
-            # HR has general employee management and leaves, but NO payroll by default
-            effective_permissions.update(['employee_write', 'employee_read', 'leave_approve'])
-        elif role_upper == 'MANAGER':
-            effective_permissions.update(['employee_read', 'leave_approve'])
-        elif role_upper == 'EMPLOYEE':
-            effective_permissions.update([])
-            
-    # 3. Add individual user-specific overrides stored in UserData or EmployeeData
+
+    role_key = role_raw if role_raw in custom_roles else ('HR ADMIN' if role_upper in ['HR ADMIN', 'HRADMIN', 'HR'] and 'HR ADMIN' in custom_roles else None)
+    if role_key and role_upper not in ['SUPER ADMIN', 'SUPERADMIN']:
+        role_cfg = custom_roles[role_key] or {}
+        if role_cfg.get('PermissionsCustomized') is True:
+            # Explicit save in Role & Permissions replaces the role's baseline permissions
+            effective_permissions = set(role_cfg.get('Permissions') or [])
+        else:
+            # Default/seeded role entry supplements standard defaults without wiping them
+            effective_permissions.update(role_cfg.get('Permissions') or [])
+
+    # 3. Add individual user-specific overrides stored in UserData
     if user_data.get('Permissions'):
         effective_permissions.update(user_data.get('Permissions', []))
     if user_data.get('PermissionsOverride'):
         effective_permissions.update(user_data.get('PermissionsOverride', []))
-        
-    # 4. Check if this specific user is marked as designated Payroll/PF/Historical Payroll Officer on the organization
+    if user_data.get('PermissionsRevoked') and role_upper not in ['SUPER ADMIN', 'SUPERADMIN']:
+        effective_permissions.difference_update(user_data.get('PermissionsRevoked', []))
+
+    # 4. Check if this specific user is marked as designated Payroll/PF/Historical Payroll Officer on the organization.
+    #    - If an officer IS designated on the org, restrict that permission exclusively to them.
+    #    - If NO officer is designated, fall back to HR admins AND preserve explicit role/user permission grants.
     user_id = user_data.get('UserID')
+    revoked_user_perms = set(user_data.get('PermissionsRevoked') or [])
     if org:
-        # An org that designates an officer restricts the permission to them. An org
-        # that designates nobody falls back to its HR admins - the same rule
-        # payroll.views.has_payroll_access() states ("Orgs that never designated one
-        # fall back to their admins"). Without the fallback the two gates disagreed:
-        # has_payroll_access() let an HR admin into Payroll Management while this
-        # function stripped the permission, so every permission-checked screen under
-        # it returned 403 and PF details were uneditable by anyone in such an org.
-        # Super admin is deliberately excluded unless designated - see below.
-        ADMIN_FALLBACK_ROLES = ['HR ADMIN', 'HR']
+        ADMIN_FALLBACK_ROLES = ['HR ADMIN', 'HRADMIN', 'HR']
 
-        if org.get('PayrollManagerUserID') == user_id:
-            effective_permissions.add('payroll_access')
-        elif not org.get('PayrollManagerUserID') and role_upper in ADMIN_FALLBACK_ROLES:
-            effective_permissions.add('payroll_access')
-        else:
-            if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
+        if org.get('PayrollManagerUserID'):
+            if org.get('PayrollManagerUserID') == user_id:
+                effective_permissions.add('payroll_access')
+            elif role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
                 effective_permissions.discard('payroll_access')
+        elif role_upper in ADMIN_FALLBACK_ROLES and 'payroll_access' not in revoked_user_perms:
+            effective_permissions.add('payroll_access')
 
-        if org.get('PFManagerUserID') == user_id:
-            effective_permissions.add('pf_access')
-        elif not org.get('PFManagerUserID') and role_upper in ADMIN_FALLBACK_ROLES:
-            effective_permissions.add('pf_access')
-        else:
-            if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
+        if org.get('PFManagerUserID'):
+            if org.get('PFManagerUserID') == user_id:
+                effective_permissions.add('pf_access')
+            elif role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
                 effective_permissions.discard('pf_access')
+        elif role_upper in ADMIN_FALLBACK_ROLES and 'pf_access' not in revoked_user_perms:
+            effective_permissions.add('pf_access')
 
-        if org.get('HistoricalPayrollManagerUserID') == user_id:
-            effective_permissions.add('historical_payroll_access')
-        else:
-            if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
+        if org.get('HistoricalPayrollManagerUserID'):
+            if org.get('HistoricalPayrollManagerUserID') == user_id or role_upper in ['SUPER ADMIN', 'SUPERADMIN']:
+                effective_permissions.add('historical_payroll_access')
+            elif role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
                 effective_permissions.discard('historical_payroll_access')
 
     # Explicitly ensure Super Admin never gets payroll_access or pf_access unless designated
@@ -131,6 +195,19 @@ def get_user_permissions(user_data, org):
 class DynamoDBAuthMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
+
+    @staticmethod
+    def _reject_suspended_org(request):
+        """Sign the user out because the platform admin suspended their organization."""
+        for key in ('user_id', 'session_token', 'last_activity', 'login_time'):
+            request.session.pop(key, None)
+        request.user = DynamoAnonymousUser()
+        path = request.path
+        if path.endswith('/notifications/poll/') or path.endswith('/api/register-device/') or path.endswith('/api/unregister-device/'):
+            from django.http import HttpResponse
+            return HttpResponse(status=401)
+        messages.error(request, "Your organization's access has been suspended. Please contact your administrator.")
+        return redirect('login')
 
     def __call__(self, request):
         user_id = request.session.get('user_id')
@@ -207,6 +284,10 @@ class DynamoDBAuthMiddleware:
                             if not user_data.get('OrgID') and emp_data and emp_data.get('OrgID'):
                                 user_data['OrgID'] = emp_data.get('OrgID')
                             request.user = DynamoUser(user_data)
+                            org = _attach_org_context(request, user_data)
+                            if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN'] and is_org_suspended(org):
+                                return self._reject_suspended_org(request)
+                            request.user.permissions = get_user_permissions(user_data, org)
                         else:
                             if 'user_id' in request.session:
                                 del request.session['user_id']
@@ -281,46 +362,10 @@ class DynamoDBAuthMiddleware:
                             request.user = DynamoUser(user_data)
 
                             # Load organization context
-                            org_id = request.user.org_id
-                            org = None
-                            if org_id:
-                                org = _get_org_cached(org_id)
-                            
-                            if not org and org_id:
-                                # Never substitute another tenant's org (e.g. after a transient
-                                # DynamoDB error); fall through to the default plan below instead
-                                logger.error(f"Organization {org_id} could not be loaded for user {user_id}")
+                            org = _attach_org_context(request, user_data)
+                            if role_upper not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN'] and is_org_suspended(org):
+                                return self._reject_suspended_org(request)
 
-                            if org:
-                                request.user.org = org
-                                request.org = org
-                                raw_plan = org.get('Plan')
-                                if not raw_plan or str(raw_plan).strip().lower() in ['none', 'null', '']:
-                                    plan = 'professional'
-                                else:
-                                    plan = str(raw_plan).strip().lower()
-                                
-                                if plan in ['whitelabel', 'custom', 'unlimited']:
-                                    plan = 'professional'
-                                
-                                request.user.plan = plan
-                                custom_features = org.get('CustomFeatures', []) or []
-                                custom_roles = org.get('CustomRoles', {}) or {}
-                                user_role = getattr(request.user, 'role', '')
-                                plan_features = PLAN_FEATURES.get(plan, PLAN_FEATURES.get('professional', []))
-                                if user_role in custom_roles and custom_roles[user_role].get('Features'):
-                                    # Role features configured by Super Admin scope user features
-                                    role_feats = custom_roles[user_role].get('Features', [])
-                                    request.user.features = list(set(role_feats))
-                                    request.user.role_policies = custom_roles[user_role].get('Policies', [])
-                                else:
-                                    request.user.features = list(set(plan_features) | set(custom_features))
-                                    request.user.role_policies = []
-                            else:
-                                request.user.plan = 'professional'
-                                request.user.features = PLAN_FEATURES.get('professional', [])
-                                request.user.role_policies = []
-                            
                             # Resolve and assign user permissions
                             request.user.permissions = get_user_permissions(user_data, org)
                             

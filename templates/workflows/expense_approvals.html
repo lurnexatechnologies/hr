@@ -93,7 +93,7 @@
                                 <td class="fw-bold text-main">₹{{ r.Amount }}</td>
                                 <td>
                                     {% if r.ReceiptImage %}
-                                    <button class="btn btn-sm btn-outline-primary rounded-pill px-3" onclick="showReceipt('{{ r.ReceiptImage }}')">
+                                    <button class="btn btn-sm btn-outline-primary rounded-pill px-3" onclick="showReceipt('{{ r.ReceiptImage|escapejs }}')">
                                         <i class="fa-solid fa-image me-1"></i> View
                                     </button>
                                     {% else %}
@@ -168,7 +168,7 @@
                                 <td class="text-muted small">₹{{ r.Amount }}</td>
                                 <td>
                                     {% if r.ReceiptImage %}
-                                    <button class="btn btn-sm btn-outline-primary rounded-pill px-3" onclick="showReceipt('{{ r.ReceiptImage }}')">
+                                    <button class="btn btn-sm btn-outline-primary rounded-pill px-3" onclick="showReceipt('{{ r.ReceiptImage|escapejs }}')">
                                         <i class="fa-solid fa-image me-1"></i> View
                                     </button>
                                     {% else %}

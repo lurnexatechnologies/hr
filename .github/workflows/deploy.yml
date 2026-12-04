@@ -54,4 +54,17 @@ jobs:
                 sudo cp "$conf.bak.favicon" "$conf"
               fi
             done
+            # nginx's default 1 MB body limit rejected expense receipts and other uploads
+            # with a 413 before they reached Django (whose own limit is 10 MB). Raise it
+            # http-wide through a conf.d drop-in, validated the same way as above.
+            UPLOAD_CONF=/etc/nginx/conf.d/kyro-upload-size.conf
+            if ! grep -qs 'client_max_body_size 12M;' "$UPLOAD_CONF"; then
+              echo 'client_max_body_size 12M;' | sudo tee "$UPLOAD_CONF" > /dev/null
+              if sudo nginx -t; then
+                sudo systemctl reload nginx && echo "nginx reloaded; uploads up to 12M now reach Django"
+              else
+                echo "nginx config test failed - removing $UPLOAD_CONF and leaving nginx untouched"
+                sudo rm -f "$UPLOAD_CONF"
+              fi
+            fi
             sudo systemctl restart gunicorn

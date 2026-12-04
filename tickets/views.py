@@ -75,18 +75,21 @@ def get_ticket_categories_for_industry(industry_type):
     return ind_cats + univ_cats
 
 
-class TicketListView(LoginRequiredMixin, View):
+class TicketListView(FeatureRequiredMixin, LoginRequiredMixin, View):
+    required_feature = 'helpdesk_tickets'
+
     def get(self, request):
         user_emp_id = getattr(request.user, 'employee_id', None)
         org_id = getattr(request.user, 'org_id', None)
         user_role = getattr(request.user, 'role', 'Employee')
+        user_perms = getattr(request.user, 'permissions', []) or []
 
         try:
             all_tickets = [t for t in TicketsTable.scan() if t.get('OrgID') == org_id]
         except Exception:
             all_tickets = []
 
-        if user_role in ['HR ADMIN', 'Manager', 'Super admin', 'Admin']:
+        if user_role in ['HR ADMIN', 'HR', 'Manager', 'Super admin', 'Admin'] or 'employee_write' in user_perms or 'leave_approve' in user_perms:
             tickets = all_tickets
         else:
             tickets = [t for t in all_tickets if t.get('EmployeeID') == user_emp_id]
@@ -134,7 +137,8 @@ class TicketListView(LoginRequiredMixin, View):
         })
 
 
-class CreateTicketView(LoginRequiredMixin, View):
+class CreateTicketView(FeatureRequiredMixin, LoginRequiredMixin, View):
+    required_feature = 'helpdesk_tickets'
     def get(self, request):
         org_id = getattr(request.user, 'org_id', None)
         industry_type = 'SOFTWARE_IT'
@@ -203,7 +207,9 @@ class CreateTicketView(LoginRequiredMixin, View):
         return redirect('ticket_list')
 
 
-class TicketDetailView(LoginRequiredMixin, View):
+class TicketDetailView(FeatureRequiredMixin, LoginRequiredMixin, View):
+    required_feature = 'helpdesk_tickets'
+
     def get(self, request, ticket_id):
         try:
             ticket = TicketsTable.get_item({'TicketID': ticket_id})
@@ -217,8 +223,9 @@ class TicketDetailView(LoginRequiredMixin, View):
         # Check permission: Creator or Resolver
         user_emp_id = getattr(request.user, 'employee_id', None)
         user_role = getattr(request.user, 'role', 'Employee')
+        user_perms = getattr(request.user, 'permissions', []) or []
 
-        if user_role not in ['HR ADMIN', 'Manager', 'Super admin'] and ticket.get('EmployeeID') != user_emp_id:
+        if user_role not in ['HR ADMIN', 'HR', 'Manager', 'Super admin'] and 'employee_write' not in user_perms and 'leave_approve' not in user_perms and ticket.get('EmployeeID') != user_emp_id:
             messages.error(request, "Permission denied. You can only view your own tickets.")
             return redirect('ticket_list')
 

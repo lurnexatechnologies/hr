@@ -154,9 +154,9 @@
                     <div class="mb-3">
                         <label class="form-label fw-bold text-dark">Plan Type</label>
                         <select name="renew_plan" id="renew_plan" class="form-select bg-white">
-                            <option value="basic">Basic</option>
-                            <option value="elite">Elite</option>
-                            <option value="professional">Professional</option>
+                            {% for key, info in plan_catalog.items %}
+                            <option value="{{ key }}">{{ info.label }}</option>
+                            {% endfor %}
                         </select>
                     </div>
 
@@ -179,10 +179,9 @@
                         <div class="col-md-6">
                             <label class="form-label fw-bold text-dark">Tenure Duration</label>
                             <select id="renew_tenure_duration" name="renew_tenure_duration" class="form-select bg-white">
-                                <option value="12" selected>1 Year (12 Months)</option>
-                                <option value="6">6 Months</option>
-                                <option value="3">3 Months</option>
-                                <option value="1">1 Month</option>
+                                {% for months, label in tenure_options %}
+                                <option value="{{ months }}" {% if forloop.first %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
                                 <option value="custom">Custom (Months)</option>
                             </select>
                             <div id="renew_custom_tenure_container" class="mt-2" style="display: none;">
@@ -206,10 +205,9 @@
                         <div class="col-md-6">
                             <label class="form-label fw-bold text-dark">Payment Mode</label>
                             <select id="renew_payment_mode" name="renew_payment_mode" class="form-select bg-white">
-                                <option value="Cash" selected>Cash</option>
-                                <option value="UPI">UPI</option>
-                                <option value="NEFT">NEFT</option>
-                                <option value="IMPS">IMPS</option>
+                                {% for mode in payment_modes %}
+                                <option value="{{ mode }}" {% if forloop.first %}selected{% endif %}>{{ mode }}</option>
+                                {% endfor %}
                             </select>
                         </div>
                         <div class="col-md-6" id="renew_transaction_id_container" style="display: none;">
@@ -226,7 +224,7 @@
                                 <span class="fw-bold text-dark" id="renew_calc_subtotal">₹0.00</span>
                             </div>
                             <div class="col-4 border-end">
-                                <span class="small text-muted d-block" style="font-size: 0.75rem;">GST (18%)</span>
+                                <span class="small text-muted d-block" style="font-size: 0.75rem;">GST ({{ gst_percent }}%)</span>
                                 <span class="fw-bold text-dark" id="renew_calc_gst">₹0.00</span>
                             </div>
                             <div class="col-4">
@@ -255,21 +253,28 @@
         "{{ org.OrgID|escapejs }}": {
             "name": "{{ org.Name|escapejs }}",
             "plan": "{{ org.Plan|escapejs }}",
-            "rate": "{{ org.PlanRate|default:50 }}",
-            "seats": "{{ org.BillingSeats|default:25 }}",
+            "rate": "{{ org.PlanRate|default:'' }}",
+            "seats": "{{ org.BillingSeats|default:'' }}",
             "discount": "{{ org.DiscountPercent|default:0 }}",
             "termEnd": "{{ org.TermEnd|default:'' }}"
         }{% if not forloop.last %},{% endif %}
     {% endfor %}
 }
 </script>
+{{ plan_catalog|json_script:"plan-catalog-data" }}
+{{ gst_rate|json_script:"gst-rate-data" }}
 <script>
     const orgsData = JSON.parse(document.getElementById('organizations-data').textContent || '{}');
+    const planCatalog = JSON.parse(document.getElementById('plan-catalog-data').textContent || '{}');
+    const gstRate = JSON.parse(document.getElementById('gst-rate-data').textContent || '0');
+    const defaultPlanInfo = function(planKey) {
+        return planCatalog[planKey] || { default_rate: 0, default_seats: 1 };
+    };
 
     document.addEventListener('DOMContentLoaded', function() {
         const orgSelect = document.getElementById('renew_org_id');
         const renewForm = document.getElementById('renewForm');
-        
+
         const renewPlanSelect = document.getElementById('renew_plan');
         const renewRateInput = document.getElementById('renew_plan_rate');
         const renewSeatsInput = document.getElementById('renew_billing_seats');
@@ -285,17 +290,6 @@
         const renewGstDisplay = document.getElementById('renew_calc_gst');
         const renewTotalDisplay = document.getElementById('renew_calc_total');
 
-        const planDefaultRatesMap = {
-            'basic': 50,
-            'elite': 100,
-            'professional': 150
-        };
-
-        const planDefaultSeatsMap = {
-            'basic': 25,
-            'elite': 100,
-            'professional': 250
-        };
 
         function calculateRenewalInvoice() {
             if (!renewPlanSelect) return;
@@ -306,8 +300,8 @@
             const baseAmount = rate * seats;
             const discountAmount = baseAmount * (discountPercent / 100);
             const netAmount = baseAmount - discountAmount;
-            const gstAmount = netAmount * 0.18;
-            const totalAmount = netAmount * 1.18;
+            const gstAmount = netAmount * gstRate;
+            const totalAmount = netAmount + gstAmount;
 
             renewSubtotalDisplay.innerText = "₹" + baseAmount.toFixed(2);
             renewGstDisplay.innerText = "₹" + gstAmount.toFixed(2);
@@ -331,7 +325,7 @@
                         let endDate = new Date(startDate);
                         endDate.setMonth(endDate.getMonth() + monthsToAdd);
                         endDate.setDate(endDate.getDate() - 1);
-                        
+
                         const ey = endDate.getFullYear();
                         const em = String(endDate.getMonth() + 1).padStart(2, '0');
                         const ed = String(endDate.getDate()).padStart(2, '0');
@@ -345,12 +339,13 @@
             orgSelect.addEventListener('change', function() {
                 const orgId = this.value;
                 renewForm.action = `/core/platform/organizations/${orgId}/renew/`;
-                
+
                 const data = orgsData[orgId];
                 if (data) {
-                    renewPlanSelect.value = data.plan || 'basic';
-                    renewRateInput.value = data.rate || 50;
-                    renewSeatsInput.value = data.seats || 25;
+                    const planKey = (data.plan || '').toLowerCase();
+                    renewPlanSelect.value = planCatalog[planKey] ? planKey : renewPlanSelect.options[0].value;
+                    renewRateInput.value = data.rate || defaultPlanInfo(renewPlanSelect.value).default_rate;
+                    renewSeatsInput.value = data.seats || defaultPlanInfo(renewPlanSelect.value).default_seats;
                     renewDiscountInput.value = data.discount || 0;
                     document.getElementById('active_sub_period_end').value = data.termEnd || '';
 
@@ -380,8 +375,8 @@
         if (renewPlanSelect) {
             renewPlanSelect.addEventListener('change', function() {
                 const planKey = this.value.toLowerCase();
-                renewRateInput.value = planDefaultRatesMap[planKey] || 50;
-                renewSeatsInput.value = planDefaultSeatsMap[planKey] || 25;
+                renewRateInput.value = defaultPlanInfo(planKey).default_rate;
+                renewSeatsInput.value = defaultPlanInfo(planKey).default_seats;
                 calculateRenewalInvoice();
             });
 

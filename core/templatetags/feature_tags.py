@@ -6,12 +6,6 @@ register = template.Library()
 def has_feature(context, feature_key):
     request = context.get('request')
     if request and hasattr(request, 'user'):
-        # Platform Admins don't have tenant feature locks inside the main app
-        if getattr(request.user, 'role', '') == 'Platform Admin':
-            return True
-        features = getattr(request.user, 'features', [])
-        if not features:
-            from core.features import PLAN_FEATURES
-            features = PLAN_FEATURES.get('professional', [])
-        return feature_key in features
+        from core.features import user_has_feature
+        return user_has_feature(request.user, feature_key)
     return False

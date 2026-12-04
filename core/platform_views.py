@@ -3,11 +3,126 @@ from django.shortcuts import render, redirect
 from django.contrib import messages
 from auth_custom.mixins import RoleRequiredMixin
 from core.dynamodb_service import OrganizationsTable, UsersTable, EmployeesTable, SubscriptionsTable, DepartmentsTable
-from core.features import FEATURE_REGISTRY, PLAN_FEATURES, PLAN_LIMITS
+from core.features import (
+    FEATURE_REGISTRY, PLAN_FEATURES, PLAN_LIMITS, PLAN_CATALOG, ORG_STATUSES, PAYMENT_MODES,
+    TENURE_OPTIONS, PLAN_ALIASES, normalize_plan, get_max_employees, get_gst_rate, get_gst_percent, with_gst,
+)
 import bcrypt
 import datetime
 import uuid
 from decimal import Decimal
+
+
+def _tenure_months(term_start, term_end):
+    """Whole months covered by a term (start .. end inclusive), or None if the dates don't span whole months."""
+    try:
+        start = datetime.date.fromisoformat(str(term_start)[:10])
+        end = datetime.date.fromisoformat(str(term_end)[:10]) + datetime.timedelta(days=1)
+    except (TypeError, ValueError):
+        return None
+    months = (end.year - start.year) * 12 + (end.month - start.month)
+    return months if months > 0 and end.day == start.day else None
+
+
+def _org_form_context(org=None):
+    """Everything org_form.html needs to render plans, billing defaults and options from config."""
+    from core.industry_templates import INDUSTRY_PROFILES
+    tenure = _tenure_months(org.get('TermStart'), org.get('TermEnd')) if org else None
+    preset_tenures = [m for m, _ in TENURE_OPTIONS]
+    selected_plan = normalize_plan(org.get('Plan')) if org else 'basic'
+    return {
+        'selected_plan': selected_plan,
+        'initial_rate': (org.get('PlanRate') if org and org.get('PlanRate') is not None else PLAN_CATALOG[selected_plan]['default_rate']),
+        'initial_seats': (org.get('BillingSeats') if org and org.get('BillingSeats') else PLAN_CATALOG[selected_plan]['default_seats']),
+        'org': org,
+        'feature_registry': FEATURE_REGISTRY,
+        'plan_features': PLAN_FEATURES,
+        'plan_catalog': {
+            key: {**info, 'max_employees': PLAN_LIMITS.get(key, {}).get('max_employees')}
+            for key, info in PLAN_CATALOG.items()
+        },
+        'plan_limits': PLAN_LIMITS,
+        'org_statuses': ORG_STATUSES,
+        'payment_modes': PAYMENT_MODES,
+        'tenure_options': TENURE_OPTIONS,
+        'selected_tenure': (tenure if tenure in preset_tenures else 'custom') if tenure else 12,
+        'custom_tenure_months': tenure or 12,
+        'gst_rate': get_gst_rate(),
+        'gst_percent': get_gst_percent(),
+        'industry_profiles': INDUSTRY_PROFILES,
+        'custom_features_enabled': (org.get('CustomFeatures') or []) if org else [],
+    }
+
+
+def _parse_org_form(post, existing=None):
+    """
+    Read and validate the org form. Missing billing numbers fall back to the org's current
+    values, then to the plan's catalog defaults. Returns (values, error).
+    """
+    from core.industry_templates import INDUSTRY_PROFILES
+    existing = existing or {}
+    raw_plan = (post.get('plan') or '').strip().lower()
+    if raw_plan and PLAN_ALIASES.get(raw_plan, raw_plan) not in PLAN_CATALOG:
+        return None, "Please choose a valid subscription plan."
+    plan = normalize_plan(raw_plan or existing.get('Plan') or 'basic')
+    status = (post.get('status') or existing.get('Status') or 'active').strip().lower()
+    if status not in ORG_STATUSES:
+        return None, "Please choose a valid organization status."
+    industry_type = (post.get('industry_type') or existing.get('IndustryType') or 'SOFTWARE_IT').strip()
+    if industry_type not in INDUSTRY_PROFILES:
+        return None, "Please choose a valid industry."
+    payment_mode = (post.get('payment_mode') or 'Cash').strip()
+    if payment_mode not in PAYMENT_MODES:
+        return None, "Please choose a valid payment mode."
+
+    catalog = PLAN_CATALOG[plan]
+
+    def number(field, current, default, cast):
+        raw = (post.get(field) or '').strip()
+        for candidate in (raw, current, default):
+            try:
+                if candidate not in (None, ''):
+                    return cast(candidate)
+            except (TypeError, ValueError):
+                continue
+        return cast(default)
+
+    discount = number('discount_percent', existing.get('DiscountPercent'), 0, float)
+    if not 0 <= discount <= 100:
+        return None, "Discount must be between 0 and 100%."
+
+    max_employees_raw = (post.get('max_employees') or '').strip()
+    max_employees = None
+    if max_employees_raw:
+        try:
+            max_employees = int(max_employees_raw)
+        except ValueError:
+            return None, "Custom employee limit must be a whole number."
+        if max_employees < 1:
+            return None, "Custom employee limit must be at least 1."
+
+    return {
+        'name': (post.get('name') or '').strip(),
+        'plan': plan,
+        'status': status,
+        'industry_type': industry_type,
+        'max_employees': max_employees,
+        'custom_features': [f for f in post.getlist('custom_features') if f in FEATURE_REGISTRY],
+        'plan_rate': number('plan_rate', existing.get('PlanRate'), catalog['default_rate'], float),
+        'billing_seats': number('billing_seats', existing.get('BillingSeats'), catalog['default_seats'], int),
+        'discount_percent': discount,
+        'term_start': (post.get('term_start') or '').strip(),
+        'term_end': (post.get('term_end') or '').strip(),
+        'payment_mode': payment_mode,
+        'transaction_id': (post.get('transaction_id') or '').strip(),
+        'hierarchy_mode': (post.get('hierarchy_mode') or existing.get('HierarchyMode') or 'flat').strip(),
+    }, None
+
+
+def _net_billing_amount(values):
+    """Monthly amount before GST, worked out on the server rather than trusted from the page."""
+    gross = values['plan_rate'] * values['billing_seats']
+    return round(gross * (1 - values['discount_percent'] / 100), 2)
 
 
 class PlatformDashboardView(RoleRequiredMixin, View):
@@ -49,10 +164,7 @@ class PlatformDashboardView(RoleRequiredMixin, View):
         # Plan distribution
         plan_dist = {}
         for org in orgs:
-            p = org.get('Plan', 'basic').lower()
-            if p == 'whitelabel':
-                p = 'professional'
-            p = p.capitalize()
+            p = PLAN_CATALOG[normalize_plan(org.get('Plan'))]['label']
             plan_dist[p] = plan_dist.get(p, 0) + 1
 
         # Revenue
@@ -63,7 +175,7 @@ class PlatformDashboardView(RoleRequiredMixin, View):
                 if sub.get('Gateway') == 'Platform':
                     total_revenue += amt
                 else:
-                    total_revenue += amt * 1.18
+                    total_revenue += with_gst(amt)
             except (ValueError, TypeError):
                 pass
 
@@ -85,13 +197,10 @@ class PlatformDashboardView(RoleRequiredMixin, View):
         recent_orgs = sorted(orgs, key=lambda x: x.get('CreatedAt', ''), reverse=True)[:5]
         recent_orgs_data = []
         for o in recent_orgs:
-            p = o.get('Plan', 'basic').lower()
-            if p == 'whitelabel':
-                p = 'professional'
             recent_orgs_data.append({
                 'OrgID': o.get('OrgID'),
                 'Name': o.get('Name', 'Unnamed'),
-                'Plan': p,
+                'Plan': normalize_plan(o.get('Plan')),
                 'Status': o.get('Status', 'active'),
                 'CreatedAt': o.get('CreatedAt', '')[:10],
             })
@@ -154,13 +263,8 @@ class PlatformOrgListView(RoleRequiredMixin, View):
         enriched_orgs = []
         for org in orgs:
             oid = org.get('OrgID')
-            plan = org.get('Plan', 'basic')
-            
-            # Normalize WHITELABEL to professional
-            if plan.lower() == 'whitelabel':
-                plan = 'professional'
-                
-            max_emp = org.get('MaxEmployees') or PLAN_LIMITS.get(plan, {}).get('max_employees', 25)
+            plan = normalize_plan(org.get('Plan'))
+            max_emp = get_max_employees(org)
             admins = org_admins.get(oid, [])
 
             enriched_orgs.append({
@@ -184,41 +288,27 @@ class PlatformCreateOrgView(RoleRequiredMixin, View):
     allowed_roles = ['Platform Admin']
 
     def get(self, request):
-        from core.industry_templates import INDUSTRY_PROFILES
-        context = {
-            'feature_registry': FEATURE_REGISTRY,
-            'plan_features': PLAN_FEATURES,
-            'plans': PLAN_LIMITS.keys(),
-            'industry_profiles': INDUSTRY_PROFILES,
-            'subscription_history': [],
-            'active_sub': None,
-        }
+        context = _org_form_context()
+        context.update({'subscription_history': [], 'active_sub': None})
         return render(request, 'platform/org_form.html', context)
 
     def post(self, request):
         org_id = request.POST.get('org_id', '').strip()
-        name = request.POST.get('name', '').strip()
-        plan = request.POST.get('plan', 'basic')
-        status = request.POST.get('status', 'active')
-        max_employees = request.POST.get('max_employees', '').strip()
-        custom_features = request.POST.getlist('custom_features')
+        values, error = _parse_org_form(request.POST)
+        if error:
+            messages.error(request, error)
+            return self.get(request)
 
-        # Calculator inputs
-        plan_rate = request.POST.get('plan_rate', '50').strip()
-        billing_seats = request.POST.get('billing_seats', '25').strip()
-        discount_percent = request.POST.get('discount_percent', '0').strip()
-        billing_amount = request.POST.get('billing_amount', '0.00').strip()
-        term_start = request.POST.get('term_start', '').strip()
-        term_end = request.POST.get('term_end', '').strip()
-        payment_mode = request.POST.get('payment_mode', 'Platform').strip()
-        transaction_id_input = request.POST.get('transaction_id', '').strip()
-
-        if not org_id or not name:
+        if not org_id or not values['name']:
             messages.error(request, "Organization ID and Name are required.")
             return self.get(request)
 
-        if payment_mode != 'Cash' and not transaction_id_input:
-            messages.error(request, f"Proof ID / Transaction ID is required for {payment_mode} payments.")
+        if values['term_start'] and values['term_end'] and values['term_end'] < values['term_start']:
+            messages.error(request, "Term End cannot be before Term Start.")
+            return self.get(request)
+
+        if values['payment_mode'] != 'Cash' and not values['transaction_id']:
+            messages.error(request, f"Proof ID / Transaction ID is required for {values['payment_mode']} payments.")
             return self.get(request)
 
         try:
@@ -230,58 +320,35 @@ class PlatformCreateOrgView(RoleRequiredMixin, View):
         except Exception:
             pass
 
-        try:
-            plan_rate_val = float(plan_rate)
-        except ValueError:
-            plan_rate_val = 50.0
-
-        try:
-            billing_seats_val = int(billing_seats)
-        except ValueError:
-            billing_seats_val = 25
-
-        try:
-            discount_percent_val = float(discount_percent)
-        except ValueError:
-            discount_percent_val = 0.0
-
-        try:
-            billing_amount_val = float(billing_amount)
-        except ValueError:
-            billing_amount_val = 0.0
-
-        hierarchy_mode = request.POST.get('hierarchy_mode', 'flat').strip()
-        industry_type = request.POST.get('industry_type', 'SOFTWARE_IT').strip()
+        net_amount = _net_billing_amount(values)
+        term_start, term_end = values['term_start'], values['term_end']
 
         org_item = {
             'OrgID': org_id,
-            'Name': name,
+            'Name': values['name'],
             'Slug': org_id.lower(),
-            'Plan': plan,
-            'Status': status,
-            'IndustryType': industry_type,
-            'CustomFeatures': custom_features,
+            'Plan': values['plan'],
+            'Status': values['status'],
+            'IndustryType': values['industry_type'],
+            'CustomFeatures': values['custom_features'],
             'CreatedAt': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ'),
-            'PlanRate': Decimal(str(plan_rate_val)),
-            'BillingSeats': billing_seats_val,
-            'DiscountPercent': Decimal(str(discount_percent_val)),
-            'BillingAmount': Decimal(str(round(billing_amount_val * 1.18, 2))),
+            'PlanRate': Decimal(str(values['plan_rate'])),
+            'BillingSeats': values['billing_seats'],
+            'DiscountPercent': Decimal(str(values['discount_percent'])),
+            'BillingAmount': Decimal(str(with_gst(net_amount))),
             'TermStart': term_start,
             'TermEnd': term_end,
-            'HierarchyMode': hierarchy_mode,
+            'HierarchyMode': values['hierarchy_mode'],
         }
 
-        if max_employees:
-            try:
-                org_item['MaxEmployees'] = int(max_employees)
-            except ValueError:
-                pass
+        if values['max_employees']:
+            org_item['MaxEmployees'] = values['max_employees']
 
         try:
             OrganizationsTable.put_item(org_item)
 
             # Log this as a subscription transaction so it reflects in global revenue
-            payment_id = "" if payment_mode == 'Cash' else transaction_id_input
+            payment_id = "" if values['payment_mode'] == 'Cash' else values['transaction_id']
             period_start = f"{term_start}T00:00:00Z" if term_start else datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
             period_end = f"{term_end}T23:59:59Z" if term_end else (datetime.date.today() + datetime.timedelta(days=365)).isoformat() + "T23:59:59Z"
 
@@ -289,15 +356,15 @@ class PlatformCreateOrgView(RoleRequiredMixin, View):
                 'OrgID': org_id,
                 'PeriodStart': period_start,
                 'PeriodEnd': period_end,
-                'Plan': plan.lower(),
-                'Amount': str(billing_amount_val),
+                'Plan': values['plan'],
+                'Amount': str(net_amount),
                 'TransactionID': payment_id,
                 'Status': 'Paid',
-                'Gateway': payment_mode,
+                'Gateway': values['payment_mode'],
             }
             SubscriptionsTable.put_item(sub_item)
 
-            messages.success(request, f"Organization '{name}' created successfully with plan transaction registered.")
+            messages.success(request, f"Organization '{values['name']}' created successfully with plan transaction registered.")
             return redirect('platform_org_list')
         except Exception as e:
             messages.error(request, f"Error saving organization: {e}")
@@ -317,8 +384,7 @@ class PlatformEditOrgView(RoleRequiredMixin, View):
             messages.error(request, "Organization not found.")
             return redirect('platform_org_list')
 
-        if org.get('Plan', '').lower() == 'whitelabel':
-            org['Plan'] = 'professional'
+        org['Plan'] = normalize_plan(org.get('Plan'))
 
         # Get subscription history
         try:
@@ -338,7 +404,7 @@ class PlatformEditOrgView(RoleRequiredMixin, View):
             except (ValueError, TypeError):
                 amt = 0.0
             
-            amount_paid = round(amt * 1.18, 2)
+            amount_paid = with_gst(amt)
             
             sub_status = "Paid"
             try:
@@ -371,45 +437,15 @@ class PlatformEditOrgView(RoleRequiredMixin, View):
         except Exception:
             pass
 
-        from core.industry_templates import INDUSTRY_PROFILES
-        context = {
-            'org': org,
-            'feature_registry': FEATURE_REGISTRY,
-            'plan_features': PLAN_FEATURES,
-            'plans': PLAN_LIMITS.keys(),
-            'industry_profiles': INDUSTRY_PROFILES,
-            'custom_features_enabled': org.get('CustomFeatures', []),
+        context = _org_form_context(org)
+        context.update({
             'subscription_history': subscription_history,
             'active_sub': active_sub,
             'org_users': org_users,
-        }
+        })
         return render(request, 'platform/org_form.html', context)
 
     def post(self, request, org_id):
-        name = request.POST.get('name', '').strip()
-        plan = request.POST.get('plan', 'basic')
-        status = request.POST.get('status', 'active')
-        max_employees = request.POST.get('max_employees', '').strip()
-        custom_features = request.POST.getlist('custom_features')
-
-        # Calculator inputs
-        plan_rate = request.POST.get('plan_rate', '50').strip()
-        billing_seats = request.POST.get('billing_seats', '25').strip()
-        discount_percent = request.POST.get('discount_percent', '0').strip()
-        billing_amount = request.POST.get('billing_amount', '0.00').strip()
-        term_start = request.POST.get('term_start', '').strip()
-        term_end = request.POST.get('term_end', '').strip()
-        payment_mode = request.POST.get('payment_mode', 'Platform').strip()
-        transaction_id_input = request.POST.get('transaction_id', '').strip()
-
-        if not name:
-            messages.error(request, "Organization Name is required.")
-            return self.get(request, org_id)
-
-        if payment_mode != 'Cash' and not transaction_id_input:
-            messages.error(request, f"Proof ID / Transaction ID is required for {payment_mode} payments.")
-            return self.get(request, org_id)
-
         try:
             org = OrganizationsTable.get_item({'OrgID': org_id})
             if not org:
@@ -419,88 +455,70 @@ class PlatformEditOrgView(RoleRequiredMixin, View):
             messages.error(request, f"Error fetching organization: {e}")
             return redirect('platform_org_list')
 
-        try:
-            plan_rate_val = float(plan_rate)
-        except ValueError:
-            plan_rate_val = 50.0
+        values, error = _parse_org_form(request.POST, existing=org)
+        if error:
+            messages.error(request, error)
+            return self.get(request, org_id)
 
-        try:
-            billing_seats_val = int(billing_seats)
-        except ValueError:
-            billing_seats_val = 25
+        name = values['name']
+        if not name:
+            messages.error(request, "Organization Name is required.")
+            return self.get(request, org_id)
 
-        try:
-            discount_percent_val = float(discount_percent)
-        except ValueError:
-            discount_percent_val = 0.0
+        # The term dates aren't required on edit: blank keeps the org's current term
+        term_start = values['term_start'] or org.get('TermStart', '')
+        term_end = values['term_end'] or org.get('TermEnd', '')
+        if term_start and term_end and term_end < term_start:
+            messages.error(request, "Term End cannot be before Term Start.")
+            return self.get(request, org_id)
 
-        try:
-            billing_amount_val = float(billing_amount)
-        except ValueError:
-            billing_amount_val = 0.0
+        def as_float(value):
+            try:
+                return float(value or 0)
+            except (TypeError, ValueError):
+                return 0.0
 
-        billing_amount_with_gst = round(billing_amount_val * 1.18, 2)
-
-        try:
-            old_plan_rate = float(org.get('PlanRate') or 0)
-        except (ValueError, TypeError):
-            old_plan_rate = 0.0
-
-        try:
-            old_billing_seats = int(org.get('BillingSeats') or 0)
-        except (ValueError, TypeError):
-            old_billing_seats = 0
-
-        try:
-            old_discount = float(org.get('DiscountPercent') or 0)
-        except (ValueError, TypeError):
-            old_discount = 0.0
-
-        try:
-            old_billing_amount = float(org.get('BillingAmount') or 0)
-        except (ValueError, TypeError):
-            old_billing_amount = 0.0
-
+        net_amount = _net_billing_amount(values)
+        billing_amount_with_gst = with_gst(net_amount)
         billing_changed = (
-            org.get('Plan') != plan or
-            old_plan_rate != plan_rate_val or
-            old_billing_seats != billing_seats_val or
-            old_discount != discount_percent_val or
-            old_billing_amount != billing_amount_with_gst or
-            org.get('TermStart') != term_start or
-            org.get('TermEnd') != term_end
+            normalize_plan(org.get('Plan')) != values['plan'] or
+            as_float(org.get('PlanRate')) != values['plan_rate'] or
+            int(as_float(org.get('BillingSeats'))) != values['billing_seats'] or
+            as_float(org.get('DiscountPercent')) != values['discount_percent'] or
+            abs(as_float(org.get('BillingAmount')) - billing_amount_with_gst) > 0.005 or
+            (org.get('TermStart') or '') != term_start or
+            (org.get('TermEnd') or '') != term_end
         )
 
+        # Only a new billing transaction needs payment proof; renaming or toggling features doesn't
+        payment_mode = values['payment_mode']
+        if billing_changed and payment_mode != 'Cash' and not values['transaction_id']:
+            messages.error(request, f"Proof ID / Transaction ID is required for {payment_mode} payments.")
+            return self.get(request, org_id)
+
         org['Name'] = name
-        org['Plan'] = plan
-        org['Status'] = status
-        org['IndustryType'] = request.POST.get('industry_type', 'SOFTWARE_IT').strip()
-        org['CustomFeatures'] = custom_features
-        org['PlanRate'] = Decimal(str(plan_rate_val))
-        org['BillingSeats'] = billing_seats_val
-        org['DiscountPercent'] = Decimal(str(discount_percent_val))
+        org['Plan'] = values['plan']
+        org['Status'] = values['status']
+        org['IndustryType'] = values['industry_type']
+        org['CustomFeatures'] = values['custom_features']
+        org['PlanRate'] = Decimal(str(values['plan_rate']))
+        org['BillingSeats'] = values['billing_seats']
+        org['DiscountPercent'] = Decimal(str(values['discount_percent']))
         org['BillingAmount'] = Decimal(str(billing_amount_with_gst))
         org['TermStart'] = term_start
         org['TermEnd'] = term_end
-        org['HierarchyMode'] = request.POST.get('hierarchy_mode', 'flat').strip()
-
-        if max_employees:
-            try:
-                org['MaxEmployees'] = int(max_employees)
-            except ValueError:
-                org['MaxEmployees'] = None
-        else:
-            org['MaxEmployees'] = None
+        org['HierarchyMode'] = values['hierarchy_mode']
+        org['MaxEmployees'] = values['max_employees']
+        org['UpdatedAt'] = datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
 
         try:
             OrganizationsTable.put_item(org)
-            
-            # Invalidate the in-memory org cache so middleware picks up the changes immediately
+
             from auth_custom.middleware import invalidate_org_cache
             invalidate_org_cache(org_id)
 
             if billing_changed:
-                payment_id = "" if payment_mode == 'Cash' else transaction_id_input
+                payment_id = "" if payment_mode == 'Cash' else values['transaction_id']
                 period_start = f"{term_start}T00:00:00Z" if term_start else datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
                 period_end = f"{term_end}T23:59:59Z" if term_end else (datetime.date.today() + datetime.timedelta(days=365)).isoformat() + "T23:59:59Z"
 
@@ -508,8 +526,8 @@ class PlatformEditOrgView(RoleRequiredMixin, View):
                     'OrgID': org_id,
                     'PeriodStart': period_start,
                     'PeriodEnd': period_end,
-                    'Plan': plan.lower(),
-                    'Amount': str(billing_amount_val),
+                    'Plan': values['plan'],
+                    'Amount': str(net_amount),
                     'TransactionID': payment_id,
                     'Status': 'Paid',
                     'Gateway': payment_mode,
@@ -683,13 +701,18 @@ class PlatformRenewOrgView(RoleRequiredMixin, View):
     allowed_roles = ['Platform Admin']
 
     def post(self, request, org_id):
-        plan = request.POST.get('renew_plan', 'basic').lower()
-        plan_rate = request.POST.get('renew_plan_rate', '50').strip()
-        billing_seats = request.POST.get('renew_billing_seats', '25').strip()
+        raw_plan = (request.POST.get('renew_plan') or 'basic').strip().lower()
+        if PLAN_ALIASES.get(raw_plan, raw_plan) not in PLAN_CATALOG:
+            messages.error(request, "Please choose a valid subscription plan.")
+            return redirect('platform_billing')
+        plan = normalize_plan(raw_plan)
+        plan_defaults = PLAN_CATALOG[plan]
+        plan_rate = request.POST.get('renew_plan_rate', str(plan_defaults['default_rate'])).strip()
+        billing_seats = request.POST.get('renew_billing_seats', str(plan_defaults['default_seats'])).strip()
         discount_percent = request.POST.get('renew_discount_percent', '0').strip()
         term_start = request.POST.get('renew_term_start', '').strip()
         term_end = request.POST.get('renew_term_end', '').strip()
-        payment_mode = request.POST.get('renew_payment_mode', 'Platform').strip()
+        payment_mode = request.POST.get('renew_payment_mode', 'Cash').strip()
         transaction_id_input = request.POST.get('renew_transaction_id', '').strip()
 
         if payment_mode != 'Cash' and not transaction_id_input:
@@ -709,20 +732,27 @@ class PlatformRenewOrgView(RoleRequiredMixin, View):
         try:
             plan_rate_val = float(plan_rate)
         except ValueError:
-            plan_rate_val = 50.0
+            plan_rate_val = float(plan_defaults['default_rate'])
 
         try:
             billing_seats_val = int(billing_seats)
         except ValueError:
-            billing_seats_val = 25
+            billing_seats_val = int(plan_defaults['default_seats'])
 
         try:
             discount_percent_val = float(discount_percent)
         except ValueError:
             discount_percent_val = 0.0
 
-        base_amount = plan_rate_val * billing_seats_val * (1 - discount_percent_val / 100)
-        billing_amount_with_gst = round(base_amount * 1.18, 2)
+        if payment_mode not in PAYMENT_MODES:
+            messages.error(request, "Please choose a valid payment mode.")
+            return redirect('platform_billing')
+        if term_start and term_end and term_end < term_start:
+            messages.error(request, "Term End cannot be before Term Start.")
+            return redirect('platform_billing')
+
+        base_amount = round(plan_rate_val * billing_seats_val * (1 - discount_percent_val / 100), 2)
+        billing_amount_with_gst = with_gst(base_amount)
 
         # Update Org
         org['Plan'] = plan
@@ -738,6 +768,9 @@ class PlatformRenewOrgView(RoleRequiredMixin, View):
 
         try:
             OrganizationsTable.put_item(org)
+
+            from auth_custom.middleware import invalidate_org_cache
+            invalidate_org_cache(org_id)
 
             # Create a new subscription record
             payment_id = "" if payment_mode == 'Cash' else transaction_id_input

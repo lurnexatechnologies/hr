@@ -119,7 +119,7 @@
                                             <i class="fa-solid fa-calendar-check"></i>
                                         </div>
                                         <div>
-                                            <div class="fw-bold text-main">{{ req.MonthYear|upper|replace:"_, " }}</div>
+                                            <div class="fw-bold text-main">{{ req.MonthYear|upper|replace:"_, " }}{% if req.Backdated %} <span class="badge rounded-pill bg-warning-subtle text-warning-emphasis ms-1" style="font-size: 0.65rem;" title="Payroll run for an earlier month">Earlier month</span>{% endif %}</div>
                                             <div class="text-muted small">Batch ID: {{ req.RequestID|slice:":8" }}</div>
                                         </div>
                                     </div>
@@ -196,7 +196,7 @@
                             {% for req in history_page_obj %}
                             <tr class="opacity-75">
                                 <td class="ps-4 py-4">
-                                    <div class="fw-bold text-main">{{ req.MonthYear|upper|replace:"_, " }}</div>
+                                    <div class="fw-bold text-main">{{ req.MonthYear|upper|replace:"_, " }}{% if req.Backdated %} <span class="badge rounded-pill bg-warning-subtle text-warning-emphasis ms-1" style="font-size: 0.65rem;" title="Payroll run for an earlier month">Earlier month</span>{% endif %}</div>
                                     <div class="text-muted small">Batch ID: {{ req.RequestID|slice:":8" }}</div>
                                 </td>
                                 <td>

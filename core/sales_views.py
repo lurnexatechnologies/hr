@@ -31,6 +31,17 @@ def sales_live_tracking_dashboard(request):
     """
     Renders the live location tracking dashboard for managers & admins.
     """
+    from core.features import user_has_feature, FEATURE_REGISTRY
+    if not user_has_feature(request.user, 'field_sales_tracking'):
+        return render(request, 'errors/feature_locked.html', {
+            'feature_name': FEATURE_REGISTRY['field_sales_tracking'][0],
+            'current_plan': getattr(request.user, 'plan', 'professional'),
+        })
+    user_role = getattr(request.user, 'role', '')
+    user_perms = getattr(request.user, 'permissions', []) or []
+    if user_role not in ('HR ADMIN', 'HR', 'Super admin', 'Manager', 'Platform Admin') and 'employee_read' not in user_perms and 'employee_write' not in user_perms:
+        from django.shortcuts import redirect
+        return redirect('forbidden_403')
     org_id = getattr(request.user, 'org_id', None)
     tracking_depts = []
     if org_id:

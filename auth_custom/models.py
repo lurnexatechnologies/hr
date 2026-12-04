@@ -3,8 +3,9 @@ class DynamoUser:
         self.id = data.get('UserID')
         self.user_id = data.get('UserID')
         self.email = data.get('Email')
-        role_raw = data.get('Role', 'Employee').strip()
-        role_upper = role_raw.upper()
+        role_raw = (data.get('Role') or 'Employee').strip()
+        self.raw_role = role_raw or 'Employee'
+        role_upper = self.raw_role.upper()
         if role_upper in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
             self.role = 'Platform Admin'
         elif role_upper in ['SUPER ADMIN', 'SUPERADMIN']:
@@ -30,7 +31,7 @@ class DynamoUser:
         # Multi-tenant fields
         self.org_id = data.get('OrgID')
         self.plan = None        # Set by middleware
-        self.features = []      # Set by middleware
+        self.features = None    # Set by middleware; None means no org was resolved
         self.org = {}           # Set by middleware
         self.permissions = []   # Set by middleware
 

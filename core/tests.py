@@ -9,10 +9,24 @@ from core.dynamodb_service import (
     OnboardingTokensTable, ReportingHierarchyTable, ExpensesTable, WFHRequestsTable, AttendanceTable
 )
 
+def _existing_holiday_dates():
+    """Holidays already in the database, in any organization. Leave cannot be applied on
+    one, so a test date that lands on a real holiday (e.g. one from the org's calendar)
+    is refused for a reason unrelated to the test."""
+    try:
+        return {h.get('HolidayDate') for h in HolidaysTable.scan()}
+    except Exception:
+        return set()
+
+
+_HOLIDAY_DATES = _existing_holiday_dates()
+
+
 def _weekday_after(days_ahead):
-    """A weekday at least `days_ahead` days from today (leave cannot start in the past)."""
+    """A working day at least `days_ahead` days from today (leave cannot start in the past):
+    not a weekend and not an existing holiday."""
     d = datetime.date.today() + datetime.timedelta(days=days_ahead)
-    while d.weekday() >= 5:
+    while d.weekday() >= 5 or d.isoformat() in _HOLIDAY_DATES:
         d += datetime.timedelta(days=1)
     return d.isoformat()
 
@@ -31,6 +45,9 @@ LEAVE_D4 = _weekday_after(13)
 HOLIDAY_D = _weekday_after(20)
 AFTER_HOLIDAY_D = _weekday_after(21)
 SATURDAY_D = _saturday_after(3)
+# End date for a leave starting on SATURDAY_D. It must not precede the Saturday, or the
+# end-before-start check fires before the weekend check under test.
+MONDAY_AFTER_SATURDAY_D = (datetime.date.fromisoformat(SATURDAY_D) + datetime.timedelta(days=2)).isoformat()
 
 
 # The policy-acknowledgment gate is not under test here. Without this, a freshly
@@ -477,7 +494,7 @@ class BusinessLogicTestSuite(TestCase):
         response = self.client.post('/leave/apply/', {
             'leave_type': 'Sick Leave (SL)',
             'start_date': SATURDAY_D,
-            'end_date': LEAVE_D1,
+            'end_date': MONDAY_AFTER_SATURDAY_D,
             'reason': 'Sick'
         }, follow=True)
         messages = self.get_msg_texts(response)
@@ -906,6 +923,13 @@ class BusinessLogicTestSuite(TestCase):
         UsersTable.put_item(item={'UserID': hr_user_id, 'Email': 'hr-adm@lurnexa.com', 'Role': 'HR ADMIN', 'EmployeeID': hr_emp_id, 'IsActive': True})
         
         ReportingHierarchyTable.put_item(item={'ManagerID': mgr_m_id, 'EmployeeID': emp_a_id})
+
+        # Earlier runs that stopped part-way left claims for this test employee behind. With
+        # them around, the claim checked below wasn't necessarily the one just submitted and
+        # could fall off the first page of pending approvals.
+        for leftover in ExpensesTable.scan():
+            if leftover.get('EmployeeID') == emp_a_id:
+                ExpensesTable._get_table().delete_item(Key={'EmployeeID': emp_a_id, 'RequestID': leftover['RequestID']})
 
         # Submit expense
         self.set_session_data({'user_id': user_a_id})

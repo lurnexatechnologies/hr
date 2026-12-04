@@ -16,4 +16,8 @@ urlpatterns = [
     path('wfh/reject/<str:emp_id>/<str:req_id>/', views.RejectWFHView.as_view(), name='reject_wfh'),
     path('resignation/experience-letter/<str:emp_id>/', views.GenerateExperienceLetterView.as_view(), name='generate_experience_letter'),
     path('resignation/pf-letter/<str:emp_id>/', views.GeneratePFLetterView.as_view(), name='generate_pf_letter'),
+    path('terminations/', views.TerminationsView.as_view(), name='terminations'),
+    path('terminations/<str:emp_id>/terminate/', views.TerminateEmployeeView.as_view(), name='terminate_employee'),
+    path('terminations/<str:emp_id>/revoke/', views.RevokeTerminationView.as_view(), name='revoke_termination'),
+    path('terminations/<str:emp_id>/letter/', views.TerminationLetterView.as_view(), name='termination_letter'),
 ]

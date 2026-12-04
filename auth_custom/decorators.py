@@ -37,11 +37,8 @@ def feature_required(feature_key):
                 return redirect('login')
             if getattr(request.user, 'role', '') == 'Platform Admin':
                 return view_func(request, *args, **kwargs)
-            user_features = getattr(request.user, 'features', [])
-            if not user_features:
-                from core.features import PLAN_FEATURES
-                user_features = PLAN_FEATURES.get('professional', [])
-            if feature_key not in user_features:
+            from core.features import user_has_feature
+            if not user_has_feature(request.user, feature_key):
                 from core.features import FEATURE_REGISTRY
                 return render(request, 'errors/feature_locked.html', {
                     'feature_name': FEATURE_REGISTRY.get(feature_key, (feature_key,))[0],

@@ -6,12 +6,14 @@ from django.views.generic import TemplateView
 from auth_custom.mixins import LoginRequiredMixin, HRRequiredMixin, FeatureRequiredMixin
 from core.dynamodb_service import (
     AttendanceTable, EmployeesTable, LeaveRequestsTable, 
-    SettingsTable, WFHRequestsTable, ReportingHierarchyTable, UsersTable
+    SettingsTable, WFHRequestsTable, ReportingHierarchyTable, UsersTable,
+    HolidaysTable
 )
 from core.utils import send_notification, get_local_now, get_local_date, resolve_workflow_step, get_org_name
 import uuid
 from boto3.dynamodb.conditions import Key
 import datetime
+import calendar
 import math
 
 def haversine_distance(lat1, lon1, lat2, lon2):
@@ -465,13 +467,15 @@ class ApplyWFHView(FeatureRequiredMixin, LoginRequiredMixin, View):
 
         # Check Super Admin Role WFH Policy Rules
         org_id = getattr(request.user, 'org_id', None)
-        user_role = getattr(request.user, 'role', '')
+        user_role = getattr(request.user, 'raw_role', None) or getattr(request.user, 'role', '')
         if org_id:
             org = OrganizationsTable.get_item({'OrgID': org_id})
             if org and org.get('CustomRoles'):
                 custom_roles = org.get('CustomRoles', {})
-                if user_role in custom_roles:
-                    role_rule = custom_roles[user_role]
+                matched_role = user_role if user_role in custom_roles else getattr(request.user, 'role', '')
+                if matched_role in custom_roles:
+                    user_role = matched_role
+                    role_rule = custom_roles[matched_role]
                     if role_rule.get('wfh_allowed') is False:
                         messages.error(request, f"WFH requests are disabled for your role ('{user_role}') by Super Admin.")
                         return redirect('attendance_history')
@@ -833,9 +837,181 @@ class UpdateGeofencingSettingsView(FeatureRequiredMixin, HRRequiredMixin, View):
 from django.http import HttpResponse
 import csv
 
+MAX_EXPORT_RANGE_DAYS = 366
+
+def _worked_hours(cin, cout):
+    """Hours between HH:MM clock-in and clock-out; a clock-out earlier than the clock-in is an overnight shift."""
+    if not cin or not cout or cout == '--:--':
+        return 0
+    try:
+        t1 = datetime.datetime.strptime(cin, "%H:%M")
+        t2 = datetime.datetime.strptime(cout, "%H:%M")
+    except (ValueError, TypeError):
+        return 0
+    seconds = (t2 - t1).total_seconds()
+    if seconds < 0:
+        seconds += 24 * 3600
+    return round(seconds / 3600, 2)
+
+def _parse_export_range(request):
+    """
+    Read the export period from ?month=YYYY-MM or ?from=YYYY-MM-DD&to=YYYY-MM-DD.
+    Returns (start_date, end_date, error); the end is clamped to today since later days have no attendance yet.
+    """
+    month = (request.GET.get('month') or '').strip()
+    today = get_local_date()
+    try:
+        if month:
+            start = datetime.datetime.strptime(month, '%Y-%m').date()
+            last_day = calendar.monthrange(start.year, start.month)[1]
+            end = start.replace(day=last_day)
+        else:
+            start = datetime.datetime.strptime(request.GET.get('from', ''), '%Y-%m-%d').date()
+            end = datetime.datetime.strptime(request.GET.get('to', ''), '%Y-%m-%d').date()
+    except ValueError:
+        return None, None, "Please choose a valid month or a valid from and to date."
+
+    if end < start:
+        return None, None, "The 'To' date cannot be before the 'From' date."
+    if start > today:
+        return None, None, "The selected period is in the future, so there is no attendance to export yet."
+    end = min(end, today)
+    if (end - start).days + 1 > MAX_EXPORT_RANGE_DAYS:
+        return None, None, f"Please export at most {MAX_EXPORT_RANGE_DAYS} days at a time."
+    return start, end, None
+
+def _build_range_attendance(start, end):
+    """
+    Work out every employee's day-by-day attendance between start and end (inclusive).
+    Returns a list of (employee, days, totals) where days is a list of
+    (date_str, status, clock_in, clock_out, hours) and totals is the per-employee calculation.
+    """
+    start_str, end_str = start.isoformat(), end.isoformat()
+
+    all_users = UsersTable.scan()
+    super_admin_ids = {u.get('UserID') for u in all_users if u.get('Role') == 'Super admin'}
+    employees = []
+    for emp in EmployeesTable.scan():
+        if emp.get('UserID') in super_admin_ids:
+            continue
+        # Only people who were on the rolls for at least part of the period
+        joined = emp.get('JoinedDate')
+        lwd = emp.get('LastWorkingDate')
+        if joined and joined > end_str:
+            continue
+        if lwd and lwd < start_str:
+            continue
+        employees.append(emp)
+    employees.sort(key=lambda e: (f"{e.get('FirstName', '')} {e.get('LastName', '')}".lower(), e.get('EmployeeID', '')))
+
+    records = {}
+    for r in AttendanceTable.scan():
+        d = r.get('RecordDate')
+        if d and start_str <= d <= end_str:
+            records[(r.get('EmployeeID'), d)] = r
+
+    holidays = {}
+    for h in HolidaysTable.scan():
+        d = h.get('HolidayDate')
+        if d and start_str <= d <= end_str:
+            holidays[d] = h.get('Name') or 'Holiday'
+
+    # (EmployeeID, date) -> (leave type, weight); half days weigh 0.5
+    leaves = {}
+    for l in LeaveRequestsTable.scan():
+        if l.get('Status') != 'Approved':
+            continue
+        try:
+            l_start = datetime.datetime.strptime(l['LeaveDate'], '%Y-%m-%d').date()
+            l_end = datetime.datetime.strptime(l.get('EndDate') or l['LeaveDate'], '%Y-%m-%d').date()
+        except (KeyError, ValueError, TypeError):
+            continue
+        l_type = l.get('Type') or l.get('LeaveType') or 'Approved Leave'
+        weight = 0.5 if l.get('IsHalfDay') else 1.0
+        curr = max(l_start, start)
+        while curr <= min(l_end, end):
+            key = (l.get('EmployeeID'), curr.isoformat())
+            if weight >= leaves.get(key, (None, 0))[1]:
+                leaves[key] = (l_type, weight)
+            curr += datetime.timedelta(days=1)
+
+    results = []
+    for emp in employees:
+        eid = emp.get('EmployeeID')
+        joined = emp.get('JoinedDate')
+        lwd = emp.get('LastWorkingDate')
+        totals = {
+            'calendar_days': 0, 'working_days': 0, 'present': 0, 'wfh': 0,
+            'paid_leave': 0.0, 'unpaid_leave': 0.0, 'holidays': 0, 'weekends': 0,
+            'absent': 0.0, 'total_hours': 0.0,
+        }
+        days = []
+        curr = start
+        while curr <= end:
+            d = curr.isoformat()
+            curr += datetime.timedelta(days=1)
+            if (joined and d < joined) or (lwd and d > lwd):
+                continue
+            totals['calendar_days'] += 1
+
+            record = records.get((eid, d))
+            cin, cout, hours = '--:--', '--:--', 0
+            if record and record.get('ClockIn'):
+                cin = record.get('ClockIn')
+                cout = record.get('ClockOut') or '--:--'
+                hours = _worked_hours(cin, cout)
+                totals['total_hours'] += hours
+
+            is_weekend = datetime.date.fromisoformat(d).weekday() >= 5
+            if d in holidays:
+                totals['holidays'] += 1
+                status = f"Holiday: {holidays[d]}" + (" (Worked)" if record else "")
+            elif is_weekend:
+                totals['weekends'] += 1
+                status = "Weekend" + (" (Worked)" if record else "")
+            else:
+                totals['working_days'] += 1
+                leave = leaves.get((eid, d))
+                if record and record.get('Status', 'Present') in ('Present', 'WFH'):
+                    if record.get('IsWFH') or record.get('Status') == 'WFH':
+                        totals['wfh'] += 1
+                        status = 'WFH'
+                    else:
+                        totals['present'] += 1
+                        status = 'Present'
+                elif leave:
+                    l_type, weight = leave
+                    if 'Unpaid' in l_type:
+                        totals['unpaid_leave'] += weight
+                    else:
+                        totals['paid_leave'] += weight
+                    # The other half of a half-day leave with no clock-in is an absence
+                    totals['absent'] += 1.0 - weight
+                    status = f"On Leave: {l_type}" + (" (Half Day)" if weight < 1 else "")
+                else:
+                    totals['absent'] += 1
+                    status = record.get('Status') if record and record.get('Status') else 'Absent'
+            days.append((d, status, cin, cout, hours))
+
+        attended = totals['present'] + totals['wfh']
+        totals['total_hours'] = round(totals['total_hours'], 2)
+        totals['avg_hours'] = round(totals['total_hours'] / attended, 2) if attended else 0
+        totals['paid_days'] = attended + totals['paid_leave'] + totals['holidays'] + totals['weekends']
+        totals['lop_days'] = totals['absent'] + totals['unpaid_leave']
+        totals['attendance_pct'] = round(attended / totals['working_days'] * 100, 1) if totals['working_days'] else 0
+        results.append((emp, days, totals))
+    return results
+
+def _fmt_days(value):
+    """Show 3.0 as 3 and 2.5 as 2.5 in the CSV."""
+    return int(value) if float(value).is_integer() else value
+
 class DownloadAttendanceReportView(FeatureRequiredMixin, HRRequiredMixin, View):
     required_feature = 'attendance'
     def get(self, request):
+        if request.GET.get('month') or request.GET.get('from') or request.GET.get('to'):
+            return self._export_range(request)
+
         target_date = request.GET.get('date')
         export_all = request.GET.get('export') == 'all'
         
@@ -960,7 +1136,58 @@ class DownloadAttendanceReportView(FeatureRequiredMixin, HRRequiredMixin, View):
                 
                 shift = emp.get('Shift', 'Day Shift')
                 writer.writerow([target_date, name, eid, shift, status, cin, cout, hours])
-            
+
+        return response
+
+    def _export_range(self, request):
+        start, end, error = _parse_export_range(request)
+        if error:
+            messages.error(request, error)
+            return redirect('hr_attendance')
+
+        report = request.GET.get('report', 'summary')
+        month = (request.GET.get('month') or '').strip()
+        period_label = start.strftime('%B %Y') if month else f"{start.isoformat()} to {end.isoformat()}"
+        file_period = month if month else f"{start.isoformat()}_to_{end.isoformat()}"
+
+        response = HttpResponse(content_type='text/csv')
+        writer = csv.writer(response)
+        results = _build_range_attendance(start, end)
+
+        if report == 'detail':
+            response['Content-Disposition'] = f'attachment; filename="attendance_daily_{file_period}.csv"'
+            # Same leading columns as the import format, so the file can be re-imported
+            writer.writerow(['Date', 'Employee Name', 'Employee ID', 'Shift', 'Status', 'Clock In', 'Clock Out', 'Total Hours'])
+            rows = []
+            for emp, days, _ in results:
+                name = f"{emp.get('FirstName', '')} {emp.get('LastName', '')}".strip()
+                shift = emp.get('Shift', 'Day Shift')
+                for d, status, cin, cout, hours in days:
+                    rows.append([d, name, emp.get('EmployeeID'), shift, status, cin, cout, hours])
+            rows.sort(key=lambda row: row[0])
+            writer.writerows(rows)
+            return response
+
+        response['Content-Disposition'] = f'attachment; filename="attendance_summary_{file_period}.csv"'
+        writer.writerow([
+            'Period', 'Employee Name', 'Employee ID', 'Department', 'Shift',
+            'Calendar Days', 'Working Days', 'Present', 'WFH', 'Paid Leave', 'Unpaid Leave',
+            'Holidays', 'Weekends', 'Absent', 'Paid Days', 'LOP Days',
+            'Total Hours', 'Avg Hours/Day', 'Attendance %',
+        ])
+        for emp, _, t in results:
+            writer.writerow([
+                period_label,
+                f"{emp.get('FirstName', '')} {emp.get('LastName', '')}".strip(),
+                emp.get('EmployeeID'),
+                emp.get('Department', ''),
+                emp.get('Shift', 'Day Shift'),
+                t['calendar_days'], t['working_days'], t['present'], t['wfh'],
+                _fmt_days(t['paid_leave']), _fmt_days(t['unpaid_leave']),
+                t['holidays'], t['weekends'], _fmt_days(t['absent']),
+                _fmt_days(t['paid_days']), _fmt_days(t['lop_days']),
+                t['total_hours'], t['avg_hours'], t['attendance_pct'],
+            ])
         return response
 
 class ExportMyAttendanceView(FeatureRequiredMixin, LoginRequiredMixin, View):
@@ -1301,7 +1528,7 @@ class BiometricPunchAPIView(View):
 
 
 class ShiftRosterView(FeatureRequiredMixin, LoginRequiredMixin, View):
-    required_feature = 'attendance'
+    required_feature = 'shift_roster'
 
     def get(self, request):
         from core.dynamodb_service import ShiftRostersTable, EmployeesTable
@@ -1332,8 +1559,9 @@ class ShiftRosterView(FeatureRequiredMixin, LoginRequiredMixin, View):
         org_id = getattr(request.user, 'org_id', None)
         user_role = getattr(request.user, 'role', 'Employee')
 
-        if user_role not in ['HR ADMIN', 'Manager', 'Super admin']:
-            messages.error(request, "Permission denied. Only Managers and HR Admins can schedule shift rosters.")
+        user_perms = getattr(request.user, 'permissions', []) or []
+        if user_role not in ['HR ADMIN', 'HR', 'Manager', 'Super admin'] and 'leave_approve' not in user_perms and 'employee_write' not in user_perms:
+            messages.error(request, "Permission denied. Only Managers, HR Admins, or authorized staff can schedule shift rosters.")
             return redirect('shift_roster')
 
         emp_id = request.POST.get('employee_id')
@@ -1364,7 +1592,7 @@ class ShiftRosterView(FeatureRequiredMixin, LoginRequiredMixin, View):
 
 
 class ShiftSwapView(FeatureRequiredMixin, LoginRequiredMixin, View):
-    required_feature = 'attendance'
+    required_feature = 'shift_roster'
 
     def get(self, request):
         from core.dynamodb_service import ShiftSwapsTable, EmployeesTable
@@ -1445,6 +1673,9 @@ class SupermarketPOSPunchAPIView(View):
             target_org = find_device_org(_device_api_key(request, data)) if _device_api_key(request, data) else None
             if not target_org:
                 return JsonResponse({"status": "error", "message": "Authentication failed. A valid API key is required."}, status=401)
+            from core.features import get_org_features
+            if 'supermarket_pos' not in get_org_features(target_org):
+                return JsonResponse({"status": "error", "message": "Supermarket POS feature is not enabled for this organization."}, status=403)
             org_id = target_org.get('OrgID')
 
             if not cashier_id:

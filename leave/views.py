@@ -472,14 +472,16 @@ class ApplyLeaveView(FeatureRequiredMixin, LoginRequiredMixin, ApprovedOnboardin
 
         # Check Super Admin Role Weekend Blackout Rules
         org_id = getattr(request.user, 'org_id', None)
-        user_role = getattr(request.user, 'role', '')
+        user_role = getattr(request.user, 'raw_role', None) or getattr(request.user, 'role', '')
         if org_id:
             from core.dynamodb_service import OrganizationsTable
             org = OrganizationsTable.get_item({'OrgID': org_id})
             if org and org.get('CustomRoles'):
                 custom_roles = org.get('CustomRoles', {})
-                if user_role in custom_roles:
-                    role_rule = custom_roles[user_role]
+                matched_role = user_role if user_role in custom_roles else getattr(request.user, 'role', '')
+                if matched_role in custom_roles:
+                    user_role = matched_role
+                    role_rule = custom_roles[matched_role]
                     if role_rule.get('blackout_weekends'):
                         try:
                             s_dt = datetime.datetime.strptime(start_date, '%Y-%m-%d').date()
@@ -686,7 +688,8 @@ class LeaveApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateVie
         emp_name_map = {e['EmployeeID']: f"{e.get('FirstName', '')} {e.get('LastName', '')}" for e in all_emps}
         
         my_reportees = []
-        if self.request.user.role == 'Manager':
+        user_perms = getattr(self.request.user, 'permissions', []) or []
+        if self.request.user.role == 'Manager' or 'leave_approve' in user_perms:
             hierarchy = ReportingHierarchyTable.scan(
                 FilterExpression="ManagerID = :mid",
                 ExpressionAttributeValues={":mid": user_emp_id}
@@ -705,11 +708,11 @@ class LeaveApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateVie
             is_relevant = False
             status = l.get('Status', 'Pending')
             
-            if self.request.user.role in ['HR ADMIN', 'Super admin']:
+            if self.request.user.role in ['HR ADMIN', 'HR', 'Super admin']:
                 is_relevant = True
-            elif self.request.user.role == 'Manager':
-                # STRICT RULE: Manager sees ONLY leaves of their direct reportees
-                if l.get('EmployeeID') in my_reportees:
+            elif self.request.user.role == 'Manager' or 'leave_approve' in user_perms:
+                # Delegated approvers and Managers see leaves of direct reportees or requests routed to them
+                if l.get('EmployeeID') in my_reportees or l.get('ApproverID') == user_emp_id:
                     is_relevant = True
             
             if not is_relevant:
@@ -753,15 +756,15 @@ class LeaveApprovalsView(FeatureRequiredMixin, ManagerRequiredMixin, TemplateVie
                 if emp_id == user_emp_id:
                     continue
                     
-                if self.request.user.role == 'HR ADMIN':
+                if self.request.user.role in ['HR ADMIN', 'HR']:
                     # HR ADMIN should not see leaves waiting for Super admin approval
                     if st == 'Pending Super admin Approval':
                         continue
                     pending_list.append(l)
                 elif self.request.user.role == 'Super admin':
                     pending_list.append(l)
-                elif self.request.user.role == 'Manager':
-                    if l.get('ApproverID') == user_emp_id or emp_id in my_reportees or st == 'Pending Manager Approval':
+                elif self.request.user.role == 'Manager' or 'leave_approve' in user_perms:
+                    if can_act_on_request(self.request.user, l) or emp_id in my_reportees:
                         pending_list.append(l)
         
         pending_list.sort(key=lambda x: x.get('LeaveDate', ''), reverse=(sort_order == 'desc'))

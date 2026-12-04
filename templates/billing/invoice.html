@@ -10,7 +10,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-        
+
         body {
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
             background: #f1f5f9;
@@ -376,9 +376,9 @@
 
         @media print {
             body { background: white; }
-            .invoice-wrapper { 
-                margin: 0; 
-                box-shadow: none; 
+            .invoice-wrapper {
+                margin: 0;
+                box-shadow: none;
                 border-radius: 0;
             }
             .print-controls { display: none !important; }
@@ -512,7 +512,7 @@
                         <span class="value">₹{{ invoice.NetAmount }}</span>
                     </div>
                     <div class="total-row">
-                        <span class="label">GST (18%)</span>
+                        <span class="label">GST ({{ invoice.GSTPercent }}%)</span>
                         <span class="value">₹{{ invoice.GSTAmount }}</span>
                     </div>
                     <div class="total-row grand">

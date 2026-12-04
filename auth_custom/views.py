@@ -95,6 +95,13 @@ class LoginView(View):
                 if not user_data.get('IsActive', True):
                     messages.error(request, "This profile is deactivated. Please contact HR to reactivate.")
                     return render(request, 'auth_custom/login.html')
+
+                if user_data.get('OrgID') and (user_data.get('Role') or '').strip().upper() not in ['PLATFORM ADMIN', 'PLATFORM SUPER ADMIN']:
+                    from core.dynamodb_service import OrganizationsTable
+                    from core.features import is_org_suspended
+                    if is_org_suspended(OrganizationsTable.get_item({'OrgID': user_data['OrgID']})):
+                        messages.error(request, "Your organization's access has been suspended. Please contact your administrator.")
+                        return render(request, 'auth_custom/login.html')
                 import time
                 now = time.time()
                 

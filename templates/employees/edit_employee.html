@@ -456,6 +456,31 @@
                             </select>
                         </div>
 
+                        {% if available_permissions %}
+                        <div class="col-12 mt-3">
+                            <div class="p-3 bg-light rounded-4 border">
+                                <input type="hidden" name="permissions_section_present" value="1">
+                                <label class="form-label fw-bold text-indigo small text-uppercase mb-2">
+                                    <i class="fa-solid fa-user-shield me-1"></i> Role &amp; System Permissions for This Employee
+                                </label>
+                                <div class="row g-2">
+                                    {% for p_code, p_label in available_permissions %}
+                                    <div class="col-md-6">
+                                        <div class="form-check bg-white p-2 rounded-3 border">
+                                            <input class="form-check-input ms-0 me-2" type="checkbox" name="user_permissions"
+                                                   value="{{ p_code }}" id="edit_perm_{{ p_code }}"
+                                                   {% if p_code in user_permissions %}checked{% endif %}>
+                                            <label class="form-check-label small fw-semibold text-dark" for="edit_perm_{{ p_code }}">
+                                                {{ p_label }}
+                                            </label>
+                                        </div>
+                                    </div>
+                                    {% endfor %}
+                                </div>
+                            </div>
+                        </div>
+                        {% endif %}
+
                     </div>
                 </div>
             </div>
@@ -569,6 +594,23 @@
                             <input type="text" class="form-control form-control-lg bg-light border-0" name="pan_number"
                                 required value="{{ employee.PanNumber|default:'' }}" maxlength="10" minlength="10"
                                 pattern="[A-Za-z0-9]{10}" oninput="this.value = this.value.toUpperCase().replace(/[^A-Z0-9]/g, '')">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label fw-semibold small text-uppercase text-muted">Income Tax Regime</label>
+                            <select class="form-select form-select-lg bg-light border-0" name="tax_regime">
+                                <option value="" {% if not employee.TaxRegime %}selected{% endif %}>Organization default</option>
+                                <option value="New Regime" {% if employee.TaxRegime == 'New Regime' %}selected{% endif %}>New Regime</option>
+                                <option value="Old Regime" {% if employee.TaxRegime == 'Old Regime' %}selected{% endif %}>Old Regime</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label fw-semibold small text-uppercase text-muted">Work State (Professional Tax)</label>
+                            <select class="form-select form-select-lg bg-light border-0" name="work_state">
+                                <option value="" {% if not employee.WorkState %}selected{% endif %}>Organization default</option>
+                                {% for state in pt_state_choices %}
+                                <option value="{{ state }}" {% if employee.WorkState == state %}selected{% endif %}>{{ state }}</option>
+                                {% endfor %}
+                            </select>
                         </div>
                         <div class="col-md-4">
                             <label class="form-label fw-semibold small text-uppercase text-muted">Passport Photo</label>
